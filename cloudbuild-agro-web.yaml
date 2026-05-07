@@ -1,0 +1,21 @@
+steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    args:
+      - build
+      - '--build-arg'
+      - 'VITE_API_URL=${_VITE_API_URL}'
+      - '--build-arg'
+      - 'VITE_CORE_API_URL=${_VITE_CORE_API_URL}'
+      - '-t'
+      - '${_IMAGE}'
+      - '-f'
+      - 'apps/agronegocio-web/Dockerfile'
+      - 'apps/agronegocio-web'
+images:
+  - '${_IMAGE}'
+substitutions:
+  _VITE_API_URL: https://PLACEHOLDER
+  _VITE_CORE_API_URL: https://PLACEHOLDER
+  _IMAGE: us-central1-docker.pkg.dev/soentrar-beta/edera-agronegocio/web:latest
+options:
+  machineType: E2_MEDIUM

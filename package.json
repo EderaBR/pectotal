@@ -1,0 +1,22 @@
+{
+  "name": "edera-agronegocio",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/agronegocio-api",
+    "apps/agronegocio-web"
+  ],
+  "scripts": {
+    "dev:agronegocio": "npm run dev --workspace=apps/agronegocio-api",
+    "dev:agro-web":    "npm run dev --workspace=apps/agronegocio-web",
+    "types:build":     "npm run build --workspace=packages/shared-types",
+    "auth:build":      "npm run build --workspace=packages/shared-auth"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.14"
+  }
+}
