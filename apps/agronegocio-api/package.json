@@ -6,7 +6,8 @@
     "dev": "ts-node-dev --respawn --transpile-only src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
-    "seed:admin": "ts-node-dev --transpile-only src/seeds/seedAdminUser.ts"
+    "seed:admin": "ts-node-dev --transpile-only src/seeds/seedAdminUser.ts",
+    "seed:remove-pesagem": "ts-node-dev --transpile-only src/seeds/removePesagem.ts"
   },
   "dependencies": {
     "@ederamgmt/shared-auth": "*",

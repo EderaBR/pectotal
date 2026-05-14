@@ -210,6 +210,7 @@ const manejoForm = ref({
   responsavel: '', observacao: '',
   dadosVenda: { compradorNome: '', quantidadeAnimais: 0, pesoTotalKg: 0, arrobasTotais: null as number|null, valorPorArroba: null as number|null, valorTotal: 0, notaFiscal: '', destino: '' },
   dadosEntrada: { fornecedorNome: '', quantidadeAnimais: 0, pesoTotalKg: 0, valorTotal: 0, origemLocal: '', notaFiscal: '' },
+  dadosPesagem: { pesagens: [] as Array<{ animalId: string; brinco: number; pesoKg: number | null }> },
 })
 const manejoSubmitting = ref(false)
 const manejoLoteAnimais = ref<Array<{ _id: string; brinco: number; nome?: string; pesagens?: Array<{ pesoKg: number }>; expectativaPesoCompraKg?: number }>>([])
@@ -219,6 +220,13 @@ const manejoShowInsumos = computed(() =>
 )
 const manejoShowVenda   = computed(() => ['saida_abate','saida_venda'].includes(manejoForm.value.tipoManejo))
 const manejoShowEntrada = computed(() => manejoForm.value.tipoManejo === 'entrada_lote')
+const manejoShowPesagem = computed(() => manejoForm.value.tipoManejo === 'pesagem')
+const manejoAnimalSearch = ref('')
+const manejoLoteAnimaisFiltrados = computed(() => {
+  const q = manejoAnimalSearch.value.trim()
+  if (!q) return manejoLoteAnimais.value
+  return manejoLoteAnimais.value.filter(a => String(a.brinco).includes(q))
+})
 
 watch(() => manejoForm.value.lote, async (loteId) => {
   manejoForm.value.animaisAlvo = []
@@ -235,11 +243,29 @@ watch(() => manejoForm.value.lote, async (loteId) => {
 
 function toggleManejoAnimal(id: string) {
   const idx = manejoForm.value.animaisAlvo.indexOf(id)
-  if (idx === -1) manejoForm.value.animaisAlvo.push(id)
-  else manejoForm.value.animaisAlvo.splice(idx, 1)
+  if (idx === -1) {
+    manejoForm.value.animaisAlvo.push(id)
+    if (manejoShowPesagem.value) {
+      const animal = manejoLoteAnimais.value.find(a => a._id === id)
+      if (animal) manejoForm.value.dadosPesagem.pesagens.push({ animalId: id, brinco: animal.brinco, pesoKg: null })
+    }
+  } else {
+    manejoForm.value.animaisAlvo.splice(idx, 1)
+    if (manejoShowPesagem.value) {
+      const pi = manejoForm.value.dadosPesagem.pesagens.findIndex(p => p.animalId === id)
+      if (pi !== -1) manejoForm.value.dadosPesagem.pesagens.splice(pi, 1)
+    }
+  }
 }
 function selectAllManejoAnimais() {
   manejoForm.value.animaisAlvo = manejoLoteAnimais.value.map(a => a._id)
+  if (manejoShowPesagem.value) {
+    manejoForm.value.dadosPesagem.pesagens = manejoLoteAnimais.value.map(a => ({ animalId: a._id, brinco: a.brinco, pesoKg: null }))
+  }
+}
+function onPesagemInput(animalId: string, value: string) {
+  const p = manejoForm.value.dadosPesagem.pesagens.find(p => p.animalId === animalId)
+  if (p) p.pesoKg = value === '' ? null : parseFloat(value)
 }
 
 watch(showManejoModal, async (open) => {
@@ -311,7 +337,9 @@ function resetManejoForm() {
     animaisAlvo: [], insumosUsados: [], responsavel: '', observacao: '',
     dadosVenda: { compradorNome: '', quantidadeAnimais: 0, pesoTotalKg: 0, arrobasTotais: null, valorPorArroba: null, valorTotal: 0, notaFiscal: '', destino: '' },
     dadosEntrada: { fornecedorNome: '', quantidadeAnimais: 0, pesoTotalKg: 0, valorTotal: 0, origemLocal: '', notaFiscal: '' },
+    dadosPesagem: { pesagens: [] },
   }
+  manejoAnimalSearch.value = ''
   manejoLoteAnimais.value = []
 }
 
@@ -361,8 +389,13 @@ async function submitManejo() {
       tipoManejo:  f.tipoManejo,
       animaisAlvo: f.animaisAlvo.length > 0 ? f.animaisAlvo : undefined,
       insumosUsados: manejoShowInsumos.value && f.insumosUsados.length > 0 ? f.insumosUsados.filter(i => i.estoqueItemId) : undefined,
-      dadosVenda:  manejoShowVenda.value ? f.dadosVenda : undefined,
+      dadosVenda:   manejoShowVenda.value ? f.dadosVenda : undefined,
       dadosEntrada: manejoShowEntrada.value ? f.dadosEntrada : undefined,
+      dadosPesagem: manejoShowPesagem.value ? {
+        quantidadeAnimais: f.dadosPesagem.pesagens.length,
+        pesoTotalKg: f.dadosPesagem.pesagens.reduce((s, p) => s + (p.pesoKg ?? 0), 0),
+        pesagens: f.dadosPesagem.pesagens.map(p => ({ brinco: String(p.brinco), pesoKg: p.pesoKg ?? 0 })),
+      } : undefined,
       responsavel: f.responsavel || undefined,
       observacao:  f.observacao || undefined,
     }
@@ -1357,17 +1390,28 @@ function disponivel(item: EstoqueItem) { return item.quantidadeAtual - item.quan
               <button @click="selectAllManejoAnimais" type="button"
                 class="text-xs text-blue-600 hover:underline">Selecionar todos</button>
             </div>
+            <input v-model="manejoAnimalSearch" type="text" placeholder="Filtrar por brinco..." class="input-field w-full text-sm mb-2" />
             <div v-if="manejoLoteAnimaisLoading" class="text-xs text-gray-400">Carregando...</div>
             <div v-else-if="manejoLoteAnimais.length === 0" class="text-xs text-gray-400">Nenhum animal ativo neste lote</div>
-            <div v-else class="max-h-36 overflow-y-auto space-y-1">
-              <label v-for="a in manejoLoteAnimais" :key="a._id"
+            <div v-else class="max-h-48 overflow-y-auto space-y-1">
+              <label v-for="a in manejoLoteAnimaisFiltrados" :key="a._id"
                 class="flex items-center gap-2 text-sm cursor-pointer hover:bg-gray-50 rounded px-1 py-0.5">
                 <input type="checkbox" :value="a._id" :checked="manejoForm.animaisAlvo.includes(a._id)"
                   @change="toggleManejoAnimal(a._id)" class="rounded" />
-                <span class="font-medium">#{{ a.brinco }}</span>
-                <span v-if="a.nome" class="text-gray-500">{{ a.nome }}</span>
+                <span class="font-medium w-16 shrink-0">#{{ a.brinco }}</span>
+                <span v-if="a.nome && !manejoShowPesagem" class="text-gray-500 truncate">{{ a.nome }}</span>
+                <input v-if="manejoShowPesagem && manejoForm.animaisAlvo.includes(a._id)"
+                  :value="manejoForm.dadosPesagem.pesagens.find(p => p.animalId === a._id)?.pesoKg ?? ''"
+                  @input="onPesagemInput(a._id, ($event.target as HTMLInputElement).value)"
+                  @click.stop
+                  type="number" min="0" step="0.1" placeholder="kg"
+                  class="input-field w-24 text-sm py-0.5 ml-auto" />
               </label>
             </div>
+            <p v-if="manejoShowPesagem && manejoForm.dadosPesagem.pesagens.length > 0" class="text-xs text-blue-600 mt-2">
+              Total: {{ manejoForm.dadosPesagem.pesagens.reduce((s, p) => s + (p.pesoKg ?? 0), 0).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) }} kg
+              em {{ manejoForm.dadosPesagem.pesagens.length }} animal(is)
+            </p>
           </div>
 
           <!-- Insumos (sanitário + nutricional) -->

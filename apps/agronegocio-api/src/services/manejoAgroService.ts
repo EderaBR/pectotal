@@ -154,6 +154,32 @@ export async function createManejoAgro(data: CreateManejoAgroData): Promise<IMan
     observacao: data.observacao,
   })
 
+  // Propagate individual weights to Animal.pesagens[] when manejo type is pesagem
+  if (data.tipoManejo === 'pesagem' && data.dadosPesagem?.pesagens?.length) {
+    for (const p of data.dadosPesagem.pesagens) {
+      const brinco = parseInt(p.brinco, 10)
+      if (isNaN(brinco)) continue
+
+      const animal = await Animal.findOne({ brinco, fazenda: data.fazenda })
+      if (!animal) continue
+
+      const alreadyExists = animal.pesagens.some(
+        ap => new Date(ap.data).toDateString() === manejo.data.toDateString()
+      )
+      if (alreadyExists) continue
+
+      let gmdDesdeAnterior: number | undefined
+      if (animal.pesagens.length > 0) {
+        const ultima = animal.pesagens[animal.pesagens.length - 1]
+        const dias = (manejo.data.getTime() - new Date(ultima.data).getTime()) / (1000 * 86400)
+        if (dias > 0) gmdDesdeAnterior = (p.pesoKg - ultima.pesoKg) / dias
+      }
+
+      animal.pesagens.push({ data: manejo.data, pesoKg: p.pesoKg, gmdDesdeAnterior } as any)
+      await animal.save()
+    }
+  }
+
   // Mark animals as morto when tipoManejo is mortalidade
   if (data.tipoManejo === 'mortalidade' && data.animaisAlvo && data.animaisAlvo.length > 0) {
     await Animal.updateMany(

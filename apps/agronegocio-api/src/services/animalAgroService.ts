@@ -1,6 +1,7 @@
 import { Animal, IAnimal, CategoriaAnimal } from '../models/LoteGado'
 import { LoteGado } from '../models/LoteGado'
 import { Fazenda } from '../models/Fazenda'
+import { ManejoAgro } from '../models/ManejoAgro'
 import { NotFoundError, ValidationError } from '@ederamgmt/shared-auth'
 
 // UA factors by category (1 UA = 450 kg body weight equivalent)
@@ -143,6 +144,23 @@ export async function addPesagem(
 
   animal.pesagens.push({ ...pesagem, gmdDesdeAnterior } as any)
   await animal.save()
+
+  // Auto-create a ManejoAgro record so the weighing appears in the farm's manejo history
+  await ManejoAgro.create({
+    fazenda: animal.fazenda,
+    lote: animal.lote,
+    animaisAlvo: [animal._id],
+    data: pesagem.data,
+    tipoManejo: 'pesagem',
+    insumosUsados: [],
+    dadosPesagem: {
+      quantidadeAnimais: 1,
+      pesoTotalKg: pesagem.pesoKg,
+      pesagens: [{ brinco: String(animal.brinco), pesoKg: pesagem.pesoKg }],
+    },
+    responsavel: pesagem.responsavel,
+  })
+
   return animal
 }
 
