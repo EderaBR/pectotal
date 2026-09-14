@@ -98,6 +98,16 @@ const form = ref({
 // Selected animals: animalId → destino string
 const selectedAnimais = ref<Record<string, string>>({})
 
+// Snapshot dos animais vendidos, usado só no modo detalhe (isEdit) — vem
+// congelado do backend, não precisa (nem deve) ser buscado em /animais-agro
+// porque nesse ponto o animal já está com status 'vendido', fora da lista de ativos.
+interface AnimalSnapshot {
+  animalId: string; brinco: number | string; nome?: string; raca?: string
+  categoria?: string; pesoKg?: number; destino?: string
+}
+const vendaAnimaisSnapshot = ref<AnimalSnapshot[]>([])
+const vendaValorTotalPersistido = ref<number | null>(null)
+
 const selectedIds = computed(() => Object.keys(selectedAnimais.value))
 
 function pesoAtual(a: Animal) {
@@ -128,8 +138,17 @@ function clearAll() {
   selectedAnimais.value = {}
 }
 
+// No modo detalhe (isEdit) não há seleção — os animais vêm do snapshot já
+// persistido (vendaAnimaisSnapshot). Esse computed unifica a contagem usada
+// nos painéis de Resumo e Totais para os dois modos.
+const qtdAnimaisVenda = computed(() => isEdit.value ? vendaAnimaisSnapshot.value.length : selectedIds.value.length)
+
 // ── Computed valor total ──────────────────────────────────────────────────────
 const valorTotal = computed(() => {
+  // Em modo detalhe, usa o valor já salvo da venda em vez de recalcular a
+  // partir de uma seleção que não existe nessa tela (evita divergência de
+  // arredondamento e reflete exatamente o que está no banco).
+  if (isEdit.value) return vendaValorTotalPersistido.value ?? 0
   const qtd = selectedIds.value.length
   if (qtd === 0) return 0
   const v = form.value.valorPorUnidade
@@ -142,6 +161,15 @@ const valorTotal = computed(() => {
 interface SummaryRow { raca: string; qtd: number; destinoLabel: string }
 const resumo = computed((): SummaryRow[] => {
   const map: Record<string, SummaryRow> = {}
+  if (isEdit.value) {
+    for (const a of vendaAnimaisSnapshot.value) {
+      const destino = a.destino || '—'
+      const key = `${a.raca ?? '—'}|${destino}`
+      if (!map[key]) map[key] = { raca: a.raca ?? '—', qtd: 0, destinoLabel: destino }
+      map[key].qtd++
+    }
+    return Object.values(map)
+  }
   for (const id of selectedIds.value) {
     const a = animaisCache.value[id]
     if (!a) continue
@@ -196,6 +224,8 @@ async function loadVenda() {
     form.value.aplicarMarkup = venda.aplicarMarkup ?? false
     form.value.notaFiscal = venda.notaFiscal ?? ''
     form.value.observacao = venda.observacao ?? ''
+    vendaAnimaisSnapshot.value = venda.animaisSnapshot ?? []
+    vendaValorTotalPersistido.value = venda.valorTotal ?? null
   } catch (_) { error.value = 'Erro ao carregar venda' }
   finally { loading.value = false }
 }
@@ -203,7 +233,9 @@ async function loadVenda() {
 onMounted(async () => {
   await loadVenda()
   await loadFazenda()
-  await loadAnimais()
+  // No modo detalhe os animais vêm do snapshot da venda (vendaAnimaisSnapshot);
+  // a lista de ativos só é necessária para selecionar animais em uma venda nova.
+  if (!isEdit.value) await loadAnimais()
 })
 
 // ── Submit ────────────────────────────────────────────────────────────────────
@@ -407,10 +439,15 @@ function cancel() {
               <tr v-if="!isEdit && filteredAnimais.length === 0">
                 <td colspan="6" class="px-3 py-6 text-center text-gray-400">Nenhum animal ativo encontrado</td>
               </tr>
-              <tr v-if="isEdit">
-                <td colspan="5" class="px-3 py-4 text-center text-gray-400 text-sm">
-                  Visualização de detalhes — animais registrados no snapshot da venda
-                </td>
+              <tr v-for="a in vendaAnimaisSnapshot" :key="a.animalId" v-if="isEdit">
+                <td class="px-3 py-2 font-mono font-medium">{{ a.brinco }}</td>
+                <td class="px-3 py-2">{{ a.raca ?? '—' }}</td>
+                <td class="px-3 py-2">{{ a.categoria ? (CAT_LABELS[a.categoria] ?? a.categoria) : '—' }}</td>
+                <td class="px-3 py-2 text-right">{{ a.pesoKg != null ? `${a.pesoKg.toFixed(1)} kg` : '—' }}</td>
+                <td class="px-3 py-2">{{ a.destino || '—' }}</td>
+              </tr>
+              <tr v-if="isEdit && vendaAnimaisSnapshot.length === 0">
+                <td colspan="5" class="px-3 py-6 text-center text-gray-400">Nenhum animal registrado nesta venda</td>
               </tr>
             </tbody>
           </table>
@@ -454,7 +491,7 @@ function cancel() {
               <td class="px-3 py-2 text-right">{{ row.qtd }}</td>
               <td class="px-3 py-2">{{ row.destinoLabel }}</td>
               <td class="px-3 py-2 text-right text-gray-500">
-                {{ selectedIds.length > 0 ? ((form.frete / selectedIds.length) * row.qtd).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) : '—' }}
+                {{ qtdAnimaisVenda > 0 ? ((form.frete / qtdAnimaisVenda) * row.qtd).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) : '—' }}
               </td>
             </tr>
           </tbody>
@@ -466,7 +503,7 @@ function cancel() {
         <div class="flex justify-end">
           <div class="space-y-1 text-sm min-w-48">
             <div class="flex justify-between gap-8">
-              <span class="text-gray-500">Animais ({{ selectedIds.length }} cab.):</span>
+              <span class="text-gray-500">Animais ({{ qtdAnimaisVenda }} cab.):</span>
               <span class="font-medium text-green-700">{{ valorTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) }}</span>
             </div>
             <div class="flex justify-between gap-8">
