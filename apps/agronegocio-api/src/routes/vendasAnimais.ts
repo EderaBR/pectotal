@@ -45,6 +45,7 @@ router.post('/', auth, requirePerfil('proprietario', 'gestor', 'operacional'), a
       fazenda:               z.string().min(1),
       data:                  z.string().transform(v => new Date(v)),
       comprador:             z.string().optional(),
+      tipoVenda:             z.enum(['frigorifico', 'terminador', 'outro']).optional(),
       vendaEm:               z.enum(['cabeca', 'kg', 'arroba']),
       pesoTotalKg:           z.number().optional(),
       arrobasTotais:         z.number().optional(),
@@ -64,6 +65,27 @@ router.post('/', auth, requirePerfil('proprietario', 'gestor', 'operacional'), a
       criadoPorId: req.user!.id,
     })
     res.status(201).json(venda)
+  } catch (err) { next(err) }
+})
+
+// PATCH /vendas-animais/:id/rendimento — registra a apuração de rendimento de
+// carcaça (romaneio do frigorífico) e recalcula arrobas/valor final da venda.
+router.patch('/:id/rendimento', auth, requirePerfil('proprietario', 'gestor', 'operacional'), async (req, res, next) => {
+  try {
+    const schema = z.object({
+      pesoCarcacaTotalKg:   z.number().min(0).optional(),
+      percentualRendimento: z.number().min(0).max(100).optional(),
+      romaneio:             z.string().optional(),
+      observacao:           z.string().optional(),
+      dataApuracao:         z.string().optional().transform(v => v ? new Date(v) : undefined),
+    })
+    const parsed = schema.safeParse(req.body)
+    if (!parsed.success) return next(new ValidationError(parsed.error.issues[0]?.message ?? 'Dados inválidos'))
+    const venda = await svc.registrarRendimentoCarcaca(req.params.id, {
+      ...parsed.data,
+      apuradoPorId: req.user!.id,
+    })
+    res.json(venda)
   } catch (err) { next(err) }
 })
 
