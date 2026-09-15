@@ -15,8 +15,8 @@ Chart.register(LineController, LineElement, PointElement, LinearScale, CategoryS
 interface Lote {
   _id: string
   nome: string
-  fase: string
-  categoria: string
+  fase?: string
+  categoria?: string
   status: string
   dataEntrada: string
   quantidadeEntrada: number
@@ -27,6 +27,11 @@ interface Lote {
   observacao?: string
   fazenda?: { _id: string; nome: string }
   area?: { _id: string; nome: string; tipo: string }
+  historicoPosicao: Array<{
+    area: { _id: string; nome: string } | null
+    dataEntrada: string
+    dataSaida?: string | null
+  }>
 }
 
 interface PesagemAgregada {
@@ -36,6 +41,16 @@ interface PesagemAgregada {
   totalAnimais: number
 }
 
+interface AnimalLote {
+  _id: string
+  brinco: number
+  sexo: string
+  pesoInicialKg?: number
+  pesoAtualKg?: number
+  gmdTotalKg?: number
+  duracaoPesagemDias?: number
+}
+
 // ── State ─────────────────────────────────────────────────────────────────────
 const route   = useRoute()
 const router  = useRouter()
@@ -43,6 +58,7 @@ const loteId  = computed(() => route.params.id as string)
 
 const lote     = ref<Lote | null>(null)
 const pesagens = ref<PesagemAgregada[]>([])
+const animais  = ref<AnimalLote[]>([])
 const loading  = ref(true)
 const error    = ref('')
 
@@ -73,12 +89,14 @@ async function fetchAll() {
   loading.value = true
   error.value = ''
   try {
-    const [loteData, pesData] = await Promise.all([
+    const [loteData, pesData, animaisData] = await Promise.all([
       apiFetch<Lote>(`/lotes/${loteId.value}`),
       apiFetch<PesagemAgregada[]>(`/lotes/${loteId.value}/pesagens-agregadas`),
+      apiFetch<{ data: AnimalLote[] }>(`/animais-agro?loteId=${loteId.value}&limit=100&sortBy=brinco&sortOrder=asc`),
     ])
     lote.value     = loteData
     pesagens.value = pesData
+    animais.value  = animaisData.data ?? []
   } catch (e: any) {
     error.value = e.message
   } finally {
@@ -92,7 +110,7 @@ function buildChart() {
   if (chartInstance) { chartInstance.destroy(); chartInstance = null }
 
   const labels = pesagens.value.map(p =>
-    new Date(p.data + 'T12:00:00').toLocaleDateString('pt-BR', { timeZone: 'UTC' })
+    new Date(p.data).toLocaleDateString('pt-BR', { timeZone: 'UTC' })
   )
   const pesos = pesagens.value.map(p => p.pesoMedioKg)
   const gmds  = pesagens.value.map(p =>
@@ -162,7 +180,7 @@ function buildChart() {
 // ── Helpers ───────────────────────────────────────────────────────────────────
 function fmtDate(d?: string) {
   if (!d) return '—'
-  return new Date(d + (d.length === 10 ? 'T12:00:00' : '')).toLocaleDateString('pt-BR', { timeZone: 'UTC' })
+  return new Date(d).toLocaleDateString('pt-BR', { timeZone: 'UTC' })
 }
 function fmtNum(n?: number | null, dec = 1) {
   return n != null ? n.toLocaleString('pt-BR', { maximumFractionDigits: dec }) : '—'
@@ -173,6 +191,15 @@ function fmtBRL(n?: number | null) {
 function fmtGmd(g: number | null) {
   if (g == null) return '—'
   return `${(g * 1000).toFixed(0)} g/dia`
+}
+function fmtPermanencia(entrada: string, saida?: string | null) {
+  const fim = saida ? new Date(saida) : new Date()
+  const dias = Math.round((fim.getTime() - new Date(entrada).getTime()) / 86400000)
+  if (dias < 1) return '< 1 dia'
+  if (dias < 30) return `${dias} dias`
+  const meses = Math.floor(dias / 30)
+  const resto = dias % 30
+  return resto > 0 ? `${meses} m ${resto} d` : `${meses} meses`
 }
 
 // ── Lifecycle ─────────────────────────────────────────────────────────────────
@@ -209,8 +236,8 @@ onBeforeUnmount(() => {
             </span>
           </div>
           <p class="mt-1 text-sm text-gray-500 ml-9">
-            {{ FASE_LABELS[lote.fase] ?? lote.fase }} ·
-            {{ CATEGORIA_LABELS[lote.categoria] ?? lote.categoria }}
+            {{ lote.fase ? (FASE_LABELS[lote.fase] ?? lote.fase) : 'Sem classificação' }} ·
+            {{ lote.categoria ? (CATEGORIA_LABELS[lote.categoria] ?? lote.categoria) : '—' }}
             <span v-if="lote.fazenda"> · {{ lote.fazenda.nome }}</span>
             <span v-if="lote.area"> · {{ lote.area.nome }}</span>
           </p>
@@ -283,48 +310,86 @@ onBeforeUnmount(() => {
             <canvas ref="chartCanvas" />
           </div>
 
-          <!-- Data table -->
+          <!-- Per-animal table -->
           <div class="overflow-x-auto">
             <table class="w-full text-sm">
               <thead>
                 <tr class="bg-gray-50 text-left text-xs text-gray-500 uppercase tracking-wide">
-                  <th class="px-4 py-2">#</th>
-                  <th class="px-4 py-2">Data</th>
-                  <th class="px-4 py-2 text-right">Peso Médio (kg)</th>
-                  <th class="px-4 py-2 text-right">GMD Médio (g/dia)</th>
-                  <th class="px-4 py-2 text-right">Ganho Médio desde anterior (kg)</th>
-                  <th class="px-4 py-2 text-right">Animais pesados</th>
+                  <th class="px-4 py-2">Brinco</th>
+                  <th class="px-4 py-2 text-right">Peso Inicial (@s)</th>
+                  <th class="px-4 py-2 text-right">Peso Atual (@s)</th>
+                  <th class="px-4 py-2 text-right">GMD (g/dia)</th>
+                  <th class="px-4 py-2 text-right">Duração (dias)</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-gray-100">
-                <tr
-                  v-for="(p, idx) in [...pesagens].reverse()"
-                  :key="p.data"
-                  class="hover:bg-gray-50">
-                  <td class="px-4 py-2.5 text-gray-400 text-xs">{{ pesagens.length - idx }}</td>
-                  <td class="px-4 py-2.5">{{ fmtDate(p.data) }}</td>
-                  <td class="px-4 py-2.5 text-right font-medium">{{ fmtNum(p.pesoMedioKg, 2) }}</td>
-                  <td class="px-4 py-2.5 text-right"
-                    :class="p.gmdMedio != null && p.gmdMedio < 0 ? 'text-red-600' : ''">
-                    {{ fmtGmd(p.gmdMedio) }}
-                  </td>
-                  <td class="px-4 py-2.5 text-right text-gray-500">
-                    {{ (() => {
-                      const realIdx = pesagens.length - 1 - idx
-                      if (realIdx === 0) return '—'
-                      return fmtNum(p.pesoMedioKg - pesagens[realIdx - 1].pesoMedioKg, 2)
-                    })() }}
+                <tr v-for="a in animais" :key="a._id" class="hover:bg-gray-50">
+                  <td class="px-4 py-2.5 font-mono font-medium">
+                    <router-link :to="`/agronegocio/animais/${a._id}`" class="text-blue-600 hover:underline">
+                      {{ a.brinco }}
+                    </router-link>
                   </td>
                   <td class="px-4 py-2.5 text-right">
-                    <span class="px-2 py-0.5 rounded-full text-xs bg-gray-100 text-gray-700">
-                      {{ p.totalAnimais }}
-                    </span>
+                    {{ a.pesoInicialKg != null ? (a.pesoInicialKg / 30).toFixed(2) + ' @' : '—' }}
+                  </td>
+                  <td class="px-4 py-2.5 text-right font-medium">
+                    {{ a.pesoAtualKg != null ? (a.pesoAtualKg / 30).toFixed(2) + ' @' : '—' }}
+                  </td>
+                  <td class="px-4 py-2.5 text-right"
+                    :class="a.gmdTotalKg != null && a.gmdTotalKg < 0 ? 'text-red-600' : ''">
+                    {{ a.gmdTotalKg != null ? (a.gmdTotalKg * 1000).toFixed(0) + ' g/dia' : '—' }}
+                  </td>
+                  <td class="px-4 py-2.5 text-right text-gray-500">
+                    {{ a.duracaoPesagemDias ?? '—' }}
                   </td>
                 </tr>
               </tbody>
             </table>
           </div>
         </template>
+      </div>
+
+      <!-- ── Section 3: Histórico de Áreas ──────────────────────────────────── -->
+      <div class="bg-white border border-gray-200 rounded-xl p-5">
+        <h2 class="text-base font-semibold text-gray-800 mb-4">Histórico de Áreas</h2>
+
+        <div v-if="!lote.historicoPosicao?.length && !lote.area"
+          class="text-sm text-gray-400 text-center py-6">
+          Nenhuma movimentação de área registrada
+        </div>
+
+        <div v-else class="overflow-x-auto">
+          <table class="w-full text-sm">
+            <thead>
+              <tr class="bg-gray-50 text-left text-xs text-gray-500 uppercase tracking-wide">
+                <th class="px-4 py-2">#</th>
+                <th class="px-4 py-2">Área</th>
+                <th class="px-4 py-2">Entrada</th>
+                <th class="px-4 py-2">Saída</th>
+                <th class="px-4 py-2 text-right">Permanência</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-gray-100">
+              <tr
+                v-for="(h, idx) in [...(lote.historicoPosicao ?? [])].sort(
+                  (a, b) => new Date(a.dataEntrada).getTime() - new Date(b.dataEntrada).getTime()
+                )"
+                :key="idx"
+                class="hover:bg-gray-50"
+                :class="{ 'bg-green-50/40': !h.dataSaida }"
+              >
+                <td class="px-4 py-2.5 text-gray-400 text-xs">{{ idx + 1 }}</td>
+                <td class="px-4 py-2.5 font-medium">
+                  {{ h.area?.nome ?? '—' }}
+                  <span v-if="!h.dataSaida" class="ml-1.5 text-xs text-green-600 font-normal">(atual)</span>
+                </td>
+                <td class="px-4 py-2.5">{{ fmtDate(h.dataEntrada) }}</td>
+                <td class="px-4 py-2.5 text-gray-500">{{ h.dataSaida ? fmtDate(h.dataSaida) : '—' }}</td>
+                <td class="px-4 py-2.5 text-right text-gray-500">{{ fmtPermanencia(h.dataEntrada, h.dataSaida) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
 
     </template>

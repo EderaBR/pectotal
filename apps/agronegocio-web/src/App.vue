@@ -3,10 +3,25 @@
 
     <!-- ─── TOP HEADER (always visible when authenticated) ─────────────────── -->
     <header v-if="auth.isAuthenticated" class="bg-white border-b border-gray-200 h-14 flex items-center px-4 gap-1 flex-shrink-0 z-30">
-      <span class="text-sm font-semibold text-green-700 uppercase tracking-widest mr-3">🌾 Agroneg.</span>
+      <!-- Mobile hamburger (all nav modes) -->
+      <button @click="mobileSidebarOpen = !mobileSidebarOpen"
+        class="md:hidden p-1.5 rounded-md hover:bg-gray-100 text-gray-500 hover:text-gray-700 transition-colors mr-1 flex-shrink-0">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/>
+        </svg>
+      </button>
+      <!-- Desktop sidebar toggle (sidebar mode only) -->
+      <button v-if="auth.navStyle === 'sidebar'" @click="toggleSidebar"
+        class="hidden md:flex p-1.5 rounded-md hover:bg-gray-100 text-gray-500 hover:text-gray-700 transition-colors mr-1 flex-shrink-0"
+        :title="sidebarCollapsed ? 'Expandir menu' : 'Recolher menu'">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/>
+        </svg>
+      </button>
+      <img src="/idvisual/pectotal-logo.svg" alt="PecTotal" class="h-7 w-auto mr-3 shrink-0" />
 
-      <!-- Topbar nav links (topbar mode only) -->
-      <template v-if="auth.navStyle === 'topbar'">
+      <!-- Topbar nav links (topbar mode only, hidden on mobile) -->
+      <div v-if="auth.navStyle === 'topbar'" class="hidden md:flex items-center gap-0.5 flex-shrink min-w-0 overflow-hidden">
         <RouterLink to="/" class="top-link">🏠</RouterLink>
 
         <!-- Fazenda sub-sections at main level when a fazenda is active -->
@@ -15,11 +30,25 @@
             :to="`/agronegocio/fazendas/${fazendaId}/${sec.key}`" class="top-link">
             {{ sec.icon }} {{ sec.label }}
           </RouterLink>
+          <!-- Estoque dropdown -->
+          <div class="relative">
+            <button @click="toggleMenu('estoque')" class="top-link flex items-center gap-1"
+              :class="{ 'text-green-700 bg-green-50': openMenu === 'estoque' }">
+              📦 Estoque <span class="text-xs">▾</span>
+            </button>
+            <div v-if="openMenu === 'estoque'" class="dropdown-panel">
+              <RouterLink v-for="sec in SECOES_ESTOQUE" :key="sec.key"
+                :to="`/agronegocio/fazendas/${fazendaId}/${sec.key}`"
+                class="dropdown-item" @click="openMenu = null">
+                {{ sec.icon }} {{ sec.label }}
+              </RouterLink>
+            </div>
+          </div>
           <!-- Negócios dropdown -->
           <div class="relative">
             <button @click="toggleMenu('negocios')" class="top-link flex items-center gap-1"
               :class="{ 'text-green-700 bg-green-50': openMenu === 'negocios' }">
-              💼 Negócios <span class="text-xs">▾</span>
+              💼 Negócios-Bovinos <span class="text-xs">▾</span>
             </button>
             <div v-if="openMenu === 'negocios'" class="dropdown-panel">
               <RouterLink v-for="sec in SECOES_NEGOCIOS" :key="sec.key"
@@ -40,13 +69,23 @@
           </button>
           <div v-if="openMenu === 'nutricao'" class="dropdown-panel">
             <RouterLink to="/agronegocio/fabrica-racao" class="dropdown-item" @click="openMenu = null">⚙️ Fábrica</RouterLink>
-            <RouterLink to="/agronegocio/silagem" class="dropdown-item" @click="openMenu = null">🌽 Silagem</RouterLink>
+            <RouterLink to="/agronegocio/volumoso" class="dropdown-item" @click="openMenu = null">🌽 Silagem</RouterLink>
             <RouterLink to="/agronegocio/plano-nutricional" class="dropdown-item" @click="openMenu = null">🥩 Planejamento Nutricional</RouterLink>
             <RouterLink to="/agronegocio/exigencias-nutricionais" class="dropdown-item" @click="openMenu = null">📊 Exigências</RouterLink>
           </div>
         </div>
         <RouterLink to="/despesas" class="top-link">💳 Despesas</RouterLink>
-      </template>
+        <!-- Relatórios dropdown -->
+        <div class="relative">
+          <button @click="toggleMenu('relatorios')" class="top-link flex items-center gap-1"
+            :class="{ 'text-green-700 bg-green-50': openMenu === 'relatorios' }">
+            📋 Relatórios <span class="text-xs">▾</span>
+          </button>
+          <div v-if="openMenu === 'relatorios'" class="dropdown-panel">
+            <RouterLink to="/agronegocio/relatorio-diario" class="dropdown-item" @click="openMenu = null">📅 Manejos do Dia</RouterLink>
+          </div>
+        </div>
+      </div>
 
       <div class="flex-1" />
 
@@ -57,8 +96,8 @@
         <span v-if="defaultStore.defaultFazendaId && !routeFazendaId" title="Fazenda padrão">★</span>
       </span>
 
-      <!-- Right side (topbar mode): Config dropdown -->
-      <template v-if="auth.navStyle === 'topbar'">
+      <!-- Right side (topbar mode): Config dropdown (hidden on mobile) -->
+      <div v-if="auth.navStyle === 'topbar'" class="hidden md:flex">
         <!-- Config dropdown (Fazendas, Grupos + Admin items) -->
         <div class="relative">
           <button @click="toggleMenu('config')" class="top-link flex items-center gap-1"
@@ -77,97 +116,242 @@
             <template v-if="auth.user?.isAdmin">
               <div class="border-t border-gray-100 my-1" />
               <RouterLink to="/admin/configuracao" class="dropdown-item" @click="openMenu = null">⚙️ Configurações</RouterLink>
+              <RouterLink to="/admin/backup"      class="dropdown-item" @click="openMenu = null">💾 Backup & Restore</RouterLink>
               <RouterLink to="/admin/usuarios" class="dropdown-item" @click="openMenu = null">👥 Usuários</RouterLink>
             </template>
           </div>
         </div>
-      </template>
+      </div>
 
       <!-- User dropdown (always visible) -->
-      <div class="relative">
-        <button @click="toggleMenu('user')" class="top-link flex items-center gap-1"
-          :class="{ 'text-green-700 bg-green-50': openMenu === 'user' }">
+      <DropdownMenu>
+        <DropdownMenuTrigger class="top-link flex items-center gap-1 outline-none">
           {{ auth.user?.nome?.split(' ')[0] }} <span class="text-xs">▾</span>
-        </button>
-        <div v-if="openMenu === 'user'" class="dropdown-panel right-0">
-          <button @click="auth.setNavStyle(auth.navStyle === 'sidebar' ? 'topbar' : 'sidebar'); openMenu = null"
-            class="dropdown-item w-full text-left">
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" class="w-48">
+          <DropdownMenuLabel class="font-normal">
+            <p class="font-medium text-sm">{{ auth.user?.nome }}</p>
+            <p class="text-xs text-muted-foreground truncate">{{ auth.user?.email }}</p>
+          </DropdownMenuLabel>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem @click="auth.setNavStyle(auth.navStyle === 'sidebar' ? 'topbar' : 'sidebar')">
             {{ auth.navStyle === 'sidebar' ? '⇔ Modo Topbar' : '☰ Modo Sidebar' }}
-          </button>
-          <div class="border-t border-gray-100 my-1" />
-          <button @click="auth.logout().then(() => $router.push('/login'))" class="dropdown-item w-full text-left text-red-600">
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem class="text-destructive focus:text-destructive"
+            @click="auth.logout().then(() => router.push('/login'))">
             ↩ Sair
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </header>
+
+    <!-- Backdrop (menus) -->
+    <div v-if="openMenu" class="fixed inset-0 z-10" @click="openMenu = null" />
+
+    <!-- ─── Fazenda Picker ────────────────────────────────────────────────── -->
+    <div v-if="showFazendaPicker" class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+      <div class="bg-white rounded-xl shadow-xl w-full max-w-sm p-6">
+        <h2 class="text-lg font-semibold text-gray-900 mb-1">Selecionar fazenda</h2>
+        <p class="text-sm text-muted-foreground mb-4">Escolha a fazenda para esta sessão.</p>
+        <div class="space-y-2">
+          <button
+            v-for="f in pickerFazendas" :key="f._id"
+            @click="selectFazenda(f)"
+            class="w-full text-left px-4 py-3 rounded-lg border border-input hover:border-primary hover:bg-primary/5 transition-colors text-sm font-medium text-gray-800"
+          >
+            🚜 {{ f.nome }}
           </button>
         </div>
       </div>
-    </header>
+    </div>
 
-    <!-- Backdrop -->
-    <div v-if="openMenu" class="fixed inset-0 z-10" @click="openMenu = null" />
+    <!-- ─── Mobile Nav Drawer (all modes, md:hidden) ─────────────────────── -->
+    <Teleport to="body">
+      <div v-if="mobileSidebarOpen && auth.isAuthenticated" class="fixed inset-0 z-50 md:hidden">
+        <div class="absolute inset-0 bg-black/40" @click="mobileSidebarOpen = false" />
+        <aside class="absolute inset-y-0 left-0 w-72 max-w-[85vw] bg-background shadow-xl flex flex-col overflow-y-auto">
+          <div class="h-14 flex items-center px-4 border-b flex-shrink-0">
+            <img src="/idvisual/pectotal-logo.svg" alt="PecTotal" class="h-7 w-auto mr-auto" />
+            <button @click="mobileSidebarOpen = false" class="p-1.5 rounded-md hover:bg-gray-100 text-gray-500">
+              <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+              </svg>
+            </button>
+          </div>
+          <nav class="flex-1 px-2 py-4 flex flex-col gap-0.5">
+            <RouterLink to="/" class="sidebar-dashboard" @click="mobileSidebarOpen = false"><span>🏠</span><span> Dashboard</span></RouterLink>
+            <div class="my-2 h-px bg-border" />
+            <template v-if="fazendaId">
+              <RouterLink :to="`/agronegocio/fazendas/${fazendaId}/lotes`" class="sidebar-item" @click="mobileSidebarOpen = false"><span>🐄</span><span> Lotes</span></RouterLink>
+              <RouterLink v-for="sec in SECOES_MAIN" :key="sec.key"
+                :to="`/agronegocio/fazendas/${fazendaId}/${sec.key}`" class="sidebar-item" @click="mobileSidebarOpen = false">
+                <span>{{ sec.icon }}</span><span> {{ sec.label }}</span>
+              </RouterLink>
+              <button @click="estoqueOpen = !estoqueOpen" class="sidebar-item justify-between">
+                <span class="flex items-center gap-2.5"><span>📦</span> Estoque</span>
+                <span class="text-xs text-muted-foreground">{{ estoqueOpen ? '▾' : '▸' }}</span>
+              </button>
+              <template v-if="estoqueOpen">
+                <RouterLink v-for="sec in SECOES_ESTOQUE" :key="sec.key"
+                  :to="`/agronegocio/fazendas/${fazendaId}/${sec.key}`" class="sidebar-item sidebar-sub" @click="mobileSidebarOpen = false">
+                  <span>{{ sec.icon }}</span> {{ sec.label }}
+                </RouterLink>
+              </template>
+              <div class="my-1 h-px bg-border" />
+            </template>
+            <button @click="nutricaoOpen = !nutricaoOpen" class="sidebar-item justify-between">
+              <span class="flex items-center gap-2.5"><span>🥩</span> Nutrição</span>
+              <span class="text-xs text-muted-foreground">{{ nutricaoOpen ? '▾' : '▸' }}</span>
+            </button>
+            <template v-if="nutricaoOpen">
+              <RouterLink to="/agronegocio/fabrica-racao" class="sidebar-item sidebar-sub" @click="mobileSidebarOpen = false"><span>🌽</span> Concentrado</RouterLink>
+              <RouterLink to="/agronegocio/volumoso" class="sidebar-item sidebar-sub" @click="mobileSidebarOpen = false"><span>🌿</span> Volumoso</RouterLink>
+              <RouterLink to="/agronegocio/plano-nutricional" class="sidebar-item sidebar-sub" @click="mobileSidebarOpen = false"><span>🥩</span> Plan. Nutricional</RouterLink>
+              <RouterLink to="/agronegocio/exigencias-nutricionais" class="sidebar-item sidebar-sub" @click="mobileSidebarOpen = false"><span>📊</span> Exigências</RouterLink>
+            </template>
+            <template v-if="fazendaId">
+              <button @click="negociosOpen = !negociosOpen" class="sidebar-item justify-between">
+                <span class="flex items-center gap-2.5"><span>💼</span> Negócios-Bovinos</span>
+                <span class="text-xs text-muted-foreground">{{ negociosOpen ? '▾' : '▸' }}</span>
+              </button>
+              <template v-if="negociosOpen">
+                <RouterLink v-for="sec in SECOES_NEGOCIOS" :key="sec.key"
+                  :to="`/agronegocio/fazendas/${fazendaId}/${sec.key}`" class="sidebar-item sidebar-sub" @click="mobileSidebarOpen = false">
+                  <span>{{ sec.icon }}</span> {{ sec.label }}
+                </RouterLink>
+              </template>
+            </template>
+            <RouterLink to="/despesas" class="sidebar-item" @click="mobileSidebarOpen = false"><span>💳</span><span> Despesas</span></RouterLink>
+            <button @click="relatoriosOpen = !relatoriosOpen" class="sidebar-item justify-between">
+              <span class="flex items-center gap-2.5"><span>📋</span> Relatórios</span>
+              <span class="text-xs text-muted-foreground">{{ relatoriosOpen ? '▾' : '▸' }}</span>
+            </button>
+            <template v-if="relatoriosOpen">
+              <RouterLink to="/agronegocio/relatorio-diario" class="sidebar-item sidebar-sub" @click="mobileSidebarOpen = false"><span>📅</span> Manejos do Dia</RouterLink>
+            </template>
+            <p class="sidebar-section-label mt-3">Config</p>
+            <RouterLink to="/agronegocio/grupos" class="sidebar-item" @click="mobileSidebarOpen = false"><span>🌾</span><span> Grupos Agro</span></RouterLink>
+            <RouterLink to="/agronegocio/fazendas" class="sidebar-item" @click="mobileSidebarOpen = false"><span>🚜</span><span> Fazendas</span></RouterLink>
+            <RouterLink v-if="fazendaId" :to="`/agronegocio/fazendas/${fazendaId}/areas`" class="sidebar-item" @click="mobileSidebarOpen = false"><span>🗺️</span><span> Áreas</span></RouterLink>
+            <RouterLink to="/admin/culturas-forrageiras" class="sidebar-item" @click="mobileSidebarOpen = false"><span>🌿</span><span> Culturas Forrageiras</span></RouterLink>
+            <template v-if="auth.user?.isAdmin">
+              <p class="sidebar-section-label mt-3">Admin</p>
+              <RouterLink to="/admin/configuracao" class="sidebar-item" @click="mobileSidebarOpen = false"><span>⚙️</span><span> Configurações</span></RouterLink>
+              <RouterLink to="/admin/backup" class="sidebar-item" @click="mobileSidebarOpen = false"><span>💾</span><span> Backup & Restore</span></RouterLink>
+              <RouterLink to="/admin/usuarios" class="sidebar-item" @click="mobileSidebarOpen = false"><span>👥</span><span> Usuários</span></RouterLink>
+            </template>
+          </nav>
+        </aside>
+      </div>
+    </Teleport>
 
     <!-- ─── BODY ────────────────────────────────────────────────────────────── -->
     <div class="flex flex-1 overflow-hidden">
 
-      <!-- Sidebar (sidebar mode only) -->
+      <!-- Sidebar (sidebar mode only, hidden on mobile — use mobile drawer instead) -->
       <aside v-if="auth.isAuthenticated && auth.navStyle === 'sidebar'"
-        class="w-56 bg-white border-r border-gray-200 flex flex-col flex-shrink-0 overflow-y-auto">
-        <nav class="flex-1 px-3 py-4 space-y-0.5">
-          <RouterLink to="/" class="nav-link"><span>🏠</span> Dashboard</RouterLink>
+        :class="[sidebarCollapsed ? 'w-14' : 'w-60', 'hidden md:flex bg-background border-r flex-col flex-shrink-0 overflow-y-auto transition-all duration-200']">
 
-          <!-- Active fazenda sub-sections at main nav level -->
+        <nav class="flex-1 px-2 py-4 flex flex-col gap-0.5">
+
+          <!-- Dashboard -->
+          <RouterLink to="/" class="sidebar-dashboard" :title="sidebarCollapsed ? 'Dashboard' : ''">
+            <span>🏠</span><span v-show="!sidebarCollapsed"> Dashboard</span>
+          </RouterLink>
+
+          <div class="my-2 h-px bg-border" />
+
+          <!-- Fazenda sections -->
           <template v-if="fazendaId">
+            <RouterLink :to="`/agronegocio/fazendas/${fazendaId}/lotes`" class="sidebar-item" :title="sidebarCollapsed ? 'Lotes' : ''"><span>🐄</span><span v-show="!sidebarCollapsed"> Lotes</span></RouterLink>
             <RouterLink v-for="sec in SECOES_MAIN" :key="sec.key"
-              :to="`/agronegocio/fazendas/${fazendaId}/${sec.key}`" class="nav-link">
-              <span>{{ sec.icon }}</span> {{ sec.label }}
+              :to="`/agronegocio/fazendas/${fazendaId}/${sec.key}`" class="sidebar-item" :title="sidebarCollapsed ? sec.label : ''">
+              <span>{{ sec.icon }}</span><span v-show="!sidebarCollapsed"> {{ sec.label }}</span>
             </RouterLink>
-            <!-- Negócios collapsible -->
-            <button @click="negociosOpen = !negociosOpen"
-              class="nav-link w-full text-left flex items-center">
-              <span>💼</span> Negócios
-              <span class="ml-auto text-xs text-gray-400">{{ negociosOpen ? '▾' : '▸' }}</span>
+            <template v-if="!sidebarCollapsed">
+              <button @click="estoqueOpen = !estoqueOpen" class="sidebar-item justify-between">
+                <span class="flex items-center gap-2.5"><span>📦</span> Estoque</span>
+                <span class="text-xs text-muted-foreground">{{ estoqueOpen ? '▾' : '▸' }}</span>
+              </button>
+              <template v-if="estoqueOpen">
+                <RouterLink v-for="sec in SECOES_ESTOQUE" :key="sec.key"
+                  :to="`/agronegocio/fazendas/${fazendaId}/${sec.key}`" class="sidebar-item sidebar-sub">
+                  <span>{{ sec.icon }}</span> {{ sec.label }}
+                </RouterLink>
+              </template>
+            </template>
+            <RouterLink v-else :to="`/agronegocio/fazendas/${fazendaId}/estoque`" class="sidebar-item" title="Estoque"><span>📦</span></RouterLink>
+            <div class="my-1 h-px bg-border" />
+          </template>
+
+          <!-- Nutrição -->
+          <template v-if="!sidebarCollapsed">
+            <button @click="nutricaoOpen = !nutricaoOpen" class="sidebar-item justify-between">
+              <span class="flex items-center gap-2.5"><span>🥩</span> Nutrição</span>
+              <span class="text-xs text-muted-foreground">{{ nutricaoOpen ? '▾' : '▸' }}</span>
             </button>
-            <template v-if="negociosOpen">
-              <RouterLink v-for="sec in SECOES_NEGOCIOS" :key="sec.key"
-                :to="`/agronegocio/fazendas/${fazendaId}/${sec.key}`" class="nav-link pl-8">
-                <span>{{ sec.icon }}</span> {{ sec.label }}
-              </RouterLink>
+            <template v-if="nutricaoOpen">
+              <RouterLink to="/agronegocio/fabrica-racao"           class="sidebar-item sidebar-sub"><span>🌽</span> Concentrado</RouterLink>
+              <RouterLink to="/agronegocio/volumoso"                 class="sidebar-item sidebar-sub"><span>🌿</span> Volumoso</RouterLink>
+              <RouterLink to="/agronegocio/plano-nutricional"       class="sidebar-item sidebar-sub"><span>🥩</span> Plan. Nutricional</RouterLink>
+              <RouterLink to="/agronegocio/exigencias-nutricionais" class="sidebar-item sidebar-sub"><span>📊</span> Exigências</RouterLink>
             </template>
           </template>
+          <RouterLink v-else to="/agronegocio/fabrica-racao" class="sidebar-item" title="Nutrição"><span>🥩</span></RouterLink>
 
-          <!-- Nutrição collapsible -->
-          <button @click="nutricaoOpen = !nutricaoOpen"
-            class="nav-link w-full text-left flex items-center">
-            <span>🥩</span> Nutrição
-            <span class="ml-auto text-xs text-gray-400">{{ nutricaoOpen ? '▾' : '▸' }}</span>
-          </button>
-          <template v-if="nutricaoOpen">
-            <RouterLink to="/agronegocio/fabrica-racao" class="nav-link pl-8"><span>⚙️</span> Fábrica</RouterLink>
-            <RouterLink to="/agronegocio/silagem" class="nav-link pl-8"><span>🌽</span> Silagem</RouterLink>
-            <RouterLink to="/agronegocio/plano-nutricional" class="nav-link pl-8"><span>🥩</span> Planejamento Nutricional</RouterLink>
-            <RouterLink to="/agronegocio/exigencias-nutricionais" class="nav-link pl-8"><span>📊</span> Exigências</RouterLink>
+          <!-- Negócios -->
+          <template v-if="fazendaId">
+            <template v-if="!sidebarCollapsed">
+              <button @click="negociosOpen = !negociosOpen" class="sidebar-item justify-between">
+                <span class="flex items-center gap-2.5"><span>💼</span> Negócios-Bovinos</span>
+                <span class="text-xs text-muted-foreground">{{ negociosOpen ? '▾' : '▸' }}</span>
+              </button>
+              <template v-if="negociosOpen">
+                <RouterLink v-for="sec in SECOES_NEGOCIOS" :key="sec.key"
+                  :to="`/agronegocio/fazendas/${fazendaId}/${sec.key}`" class="sidebar-item sidebar-sub">
+                  <span>{{ sec.icon }}</span> {{ sec.label }}
+                </RouterLink>
+              </template>
+            </template>
+            <RouterLink v-else :to="`/agronegocio/fazendas/${fazendaId}/compras`" class="sidebar-item" title="Negócios-Bovinos"><span>💼</span></RouterLink>
           </template>
-          <RouterLink to="/despesas" class="nav-link"><span>💳</span> Despesas</RouterLink>
 
-          <!-- Config section -->
-          <div class="pt-3 pb-1 px-3 text-xs font-semibold text-gray-400 uppercase tracking-wide">Config</div>
-          <RouterLink to="/agronegocio/fazendas" class="nav-link"><span>🚜</span> Fazendas</RouterLink>
-          <RouterLink to="/agronegocio/grupos" class="nav-link"><span>🌾</span> Grupos Agro</RouterLink>
-          <RouterLink v-if="fazendaId" :to="`/agronegocio/fazendas/${fazendaId}/lotes`" class="nav-link"><span>🐄</span> Lotes</RouterLink>
-          <RouterLink v-if="fazendaId" :to="`/agronegocio/fazendas/${fazendaId}/areas`" class="nav-link"><span>🗺️</span> Áreas</RouterLink>
-          <RouterLink v-if="fazendaId" :to="`/agronegocio/fazendas/${fazendaId}/config`" class="nav-link"><span>⚙️</span> Config. Fazenda</RouterLink>
-          <RouterLink to="/admin/culturas-forrageiras" class="nav-link"><span>🌿</span> Culturas Forrageiras</RouterLink>
+          <RouterLink to="/despesas" class="sidebar-item" :title="sidebarCollapsed ? 'Despesas' : ''"><span>💳</span><span v-show="!sidebarCollapsed"> Despesas</span></RouterLink>
+
+          <!-- Relatórios -->
+          <template v-if="!sidebarCollapsed">
+            <button @click="relatoriosOpen = !relatoriosOpen" class="sidebar-item justify-between">
+              <span class="flex items-center gap-2.5"><span>📋</span> Relatórios</span>
+              <span class="text-xs text-muted-foreground">{{ relatoriosOpen ? '▾' : '▸' }}</span>
+            </button>
+            <template v-if="relatoriosOpen">
+              <RouterLink to="/agronegocio/relatorio-diario" class="sidebar-item sidebar-sub"><span>📅</span> Manejos do Dia</RouterLink>
+            </template>
+          </template>
+          <RouterLink v-else to="/agronegocio/relatorio-diario" class="sidebar-item" title="Relatórios"><span>📋</span></RouterLink>
+
+          <!-- Config -->
+          <p v-show="!sidebarCollapsed" class="sidebar-section-label mt-3">Config</p>
+          <div v-show="sidebarCollapsed" class="my-2 h-px bg-border" />
+          <RouterLink to="/agronegocio/grupos"   class="sidebar-item" :title="sidebarCollapsed ? 'Grupos Agro' : ''"><span>🌾</span><span v-show="!sidebarCollapsed"> Grupos Agro</span></RouterLink>
+          <RouterLink to="/agronegocio/fazendas" class="sidebar-item" :title="sidebarCollapsed ? 'Fazendas' : ''"><span>🚜</span><span v-show="!sidebarCollapsed"> Fazendas</span></RouterLink>
+          <RouterLink v-if="fazendaId" :to="`/agronegocio/fazendas/${fazendaId}/areas`" class="sidebar-item" :title="sidebarCollapsed ? 'Áreas' : ''"><span>🗺️</span><span v-show="!sidebarCollapsed"> Áreas</span></RouterLink>
+          <RouterLink to="/admin/culturas-forrageiras" class="sidebar-item" :title="sidebarCollapsed ? 'Culturas Forrageiras' : ''"><span>🌿</span><span v-show="!sidebarCollapsed"> Culturas Forrageiras</span></RouterLink>
 
           <template v-if="auth.user?.isAdmin">
-            <div class="pt-3 pb-1 px-3 text-xs font-semibold text-gray-400 uppercase tracking-wide">Admin</div>
-            <RouterLink to="/admin/configuracao" class="nav-link"><span>⚙️</span> Configurações</RouterLink>
-            <RouterLink to="/admin/usuarios" class="nav-link"><span>👥</span> Usuários</RouterLink>
+            <p v-show="!sidebarCollapsed" class="sidebar-section-label mt-3">Admin</p>
+            <RouterLink to="/admin/configuracao" class="sidebar-item" :title="sidebarCollapsed ? 'Configurações' : ''"><span>⚙️</span><span v-show="!sidebarCollapsed"> Configurações</span></RouterLink>
+            <RouterLink to="/admin/backup"       class="sidebar-item" :title="sidebarCollapsed ? 'Backup' : ''"><span>💾</span><span v-show="!sidebarCollapsed"> Backup & Restore</span></RouterLink>
+            <RouterLink to="/admin/usuarios"     class="sidebar-item" :title="sidebarCollapsed ? 'Usuários' : ''"><span>👥</span><span v-show="!sidebarCollapsed"> Usuários</span></RouterLink>
           </template>
+
         </nav>
       </aside>
 
       <!-- Main -->
       <main class="flex-1 overflow-auto">
-        <div class="max-w-7xl mx-auto px-6 py-6">
+        <div class="max-w-7xl mx-auto px-3 py-4 md:px-6 md:py-6">
           <RouterView />
         </div>
       </main>
@@ -177,15 +361,52 @@
 
 <script setup lang="ts">
 import { computed, ref, watch, onMounted } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from './stores/auth'
 import { useFazendaDefaultStore } from './stores/fazendaDefault'
 import { apiFetch } from './lib/api'
+import {
+  DropdownMenu, DropdownMenuTrigger, DropdownMenuContent,
+  DropdownMenuItem, DropdownMenuSeparator, DropdownMenuLabel,
+} from '@/components/ui/dropdown-menu'
 
 const auth = useAuthStore()
 const defaultStore = useFazendaDefaultStore()
 const route = useRoute()
+const router = useRouter()
 const openMenu = ref<string | null>(null)
+
+// ── Fazenda picker ────────────────────────────────────────────────────────────
+interface FazendaOption { _id: string; nome: string }
+const showFazendaPicker  = ref(false)
+const pickerFazendas     = ref<FazendaOption[]>([])
+const pickerLoading      = ref(false)
+
+async function initFazendaDefault() {
+  if (defaultStore.defaultFazendaId) return
+  pickerLoading.value = true
+  try {
+    const res = await apiFetch<{ data: FazendaOption[] }>('/fazendas?limit=100')
+    const fazendas = res.data.filter(f => f)
+    if (fazendas.length === 0) return
+    if (fazendas.length === 1) {
+      defaultStore.setDefault(fazendas[0]._id, fazendas[0].nome)
+    } else {
+      pickerFazendas.value = fazendas
+      showFazendaPicker.value = true
+    }
+  } catch { /* silently ignore */ }
+  finally { pickerLoading.value = false }
+}
+
+function selectFazenda(f: FazendaOption) {
+  defaultStore.setDefault(f._id, f.nome)
+  showFazendaPicker.value = false
+}
+
+watch(() => auth.isAuthenticated, (authed) => {
+  if (authed) initFazendaDefault()
+}, { immediate: true })
 
 function toggleMenu(name: string) {
   openMenu.value = openMenu.value === name ? null : name
@@ -194,14 +415,26 @@ function toggleMenu(name: string) {
 const SECOES_MAIN = [
   { key: 'animais', icon: '🏷️', label: 'Animais' },
   { key: 'manejo',  icon: '💉', label: 'Manejos' },
-  { key: 'estoque', icon: '📦', label: 'Estoque' },
+]
+const SECOES_ESTOQUE = [
+  { key: 'estoque',         icon: '📦', label: 'Itens' },
+  { key: 'pedidos-compra',  icon: '🧾', label: 'Pedidos de Compra' },
 ]
 const SECOES_NEGOCIOS = [
   { key: 'compras', icon: '🛒', label: 'Compras' },
   { key: 'vendas',  icon: '💰', label: 'Vendas' },
 ]
-const negociosOpen = ref(true)
-const nutricaoOpen = ref(true)
+const negociosOpen   = ref(true)
+const estoqueOpen    = ref(true)
+const nutricaoOpen   = ref(true)
+const relatoriosOpen = ref(true)
+const sidebarCollapsed = ref(localStorage.getItem('sidebar-collapsed') === '1')
+const mobileSidebarOpen = ref(false)
+function toggleSidebar() {
+  sidebarCollapsed.value = !sidebarCollapsed.value
+  localStorage.setItem('sidebar-collapsed', sidebarCollapsed.value ? '1' : '0')
+}
+watch(() => route.path, () => { mobileSidebarOpen.value = false })
 
 const routeFazendaId = computed(() =>
   route.path.startsWith('/agronegocio/fazendas/') ? route.params.id as string : ''
@@ -232,26 +465,38 @@ const fazendaNome = computed(() =>
 </script>
 
 <style>
-.nav-link {
-  @apply flex items-center gap-2.5 px-3 py-2 text-sm text-gray-700 rounded-lg hover:bg-green-50 hover:text-green-700 transition-colors;
+/* ── Sidebar ─────────────────────────────────────────────── */
+.sidebar-item {
+  @apply flex items-center gap-2.5 px-3 py-2 text-sm rounded-md
+         text-muted-foreground hover:bg-accent hover:text-accent-foreground
+         transition-colors w-full text-left;
 }
-.nav-link-sub {
-  @apply flex items-center gap-2 px-3 py-1.5 text-sm text-gray-600 rounded-lg hover:bg-green-50 hover:text-green-700 transition-colors;
+.router-link-active.sidebar-item {
+  @apply bg-accent text-foreground font-medium;
 }
-.router-link-active.nav-link,
-.router-link-active.nav-link-sub {
-  @apply bg-green-50 text-green-700 font-medium;
+.sidebar-sub {
+  @apply pl-8;
 }
+.sidebar-dashboard {
+  @apply flex items-center gap-2.5 px-3 py-2 text-sm rounded-md font-semibold
+         text-primary bg-primary/10 hover:bg-primary/15 transition-colors;
+}
+.sidebar-section-label {
+  @apply px-3 pb-1 text-xs font-semibold text-muted-foreground uppercase tracking-wider;
+}
+
+/* ── Topbar ──────────────────────────────────────────────── */
 .top-link {
-  @apply flex items-center gap-1 px-3 py-1.5 text-sm text-gray-600 rounded-lg hover:bg-green-50 hover:text-green-700 transition-colors whitespace-nowrap;
+  @apply flex items-center gap-1 px-3 py-1.5 text-sm text-muted-foreground rounded-md
+         hover:bg-accent hover:text-accent-foreground transition-colors whitespace-nowrap;
 }
 .router-link-active.top-link {
-  @apply text-green-700 font-medium bg-green-50;
+  @apply text-foreground font-medium bg-accent;
 }
 .dropdown-panel {
-  @apply absolute top-full mt-1 bg-white border border-gray-200 rounded-lg shadow-lg min-w-40 z-20 py-1;
+  @apply absolute top-full mt-1 bg-popover border border-border rounded-lg shadow-lg min-w-40 z-20 py-1;
 }
 .dropdown-item {
-  @apply flex items-center gap-2 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 transition-colors;
+  @apply flex items-center gap-2 px-4 py-2 text-sm text-popover-foreground hover:bg-accent transition-colors;
 }
 </style>
