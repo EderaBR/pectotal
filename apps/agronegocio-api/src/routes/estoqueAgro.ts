@@ -68,25 +68,12 @@ router.post('/', auth, requirePerfil('proprietario', 'gestor', 'operacional'), a
   } catch (err) { next(err) }
 })
 
-// POST /estoque-agro/:id/entrada
-router.post('/:id/entrada', auth, requirePerfil('proprietario', 'gestor', 'operacional'), async (req, res, next) => {
-  try {
-    const schema = z.object({
-      quantidade:    z.number().positive(),
-      custoUnitario: z.number().min(0),
-    })
-    const parsed = schema.safeParse(req.body)
-    if (!parsed.success) return next(new ValidationError(parsed.error.issues[0]?.message ?? 'Dados inválidos'))
-    const item = await svc.registrarEntrada(
-      req.params.id,
-      parsed.data.quantidade,
-      parsed.data.custoUnitario,
-      undefined,
-      req.user!.id
-    )
-    res.json(item)
-  } catch (err) { next(err) }
-})
+// Entrada direta (POST /:id/entrada) foi removida de propósito — toda
+// movimentação de entrada agora passa por um Pedido de Compra (ver
+// routes/pedidosCompraEstoque.ts), que gera a despesa correspondente e
+// permite reconciliar quantidade/custo pedido vs. recebido. registrarEntrada()
+// continua existindo em estoqueItemAgroService, mas só é chamada
+// internamente por pedidoCompraEstoqueService.confirmarRecebimento().
 
 // POST /estoque-agro/:id/saida
 router.post('/:id/saida', auth, requirePerfil('proprietario', 'gestor', 'operacional'), async (req, res, next) => {
