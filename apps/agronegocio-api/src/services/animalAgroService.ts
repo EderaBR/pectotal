@@ -1,3 +1,4 @@
+import mongoose from 'mongoose'
 import { Animal, IAnimal, CategoriaAnimal } from '../models/LoteGado'
 import { LoteGado } from '../models/LoteGado'
 import { Fazenda } from '../models/Fazenda'
@@ -60,9 +61,96 @@ export interface ListAnimalFilters {
   limit?: number
   sortBy?: string
   sortOrder?: 'asc' | 'desc'
+  gmdMin?: number
+  gmdMax?: number
+  pesoAtualMin?: number
+  pesoAtualMax?: number
+  pesoInicialMin?: number
+  pesoInicialMax?: number
+  duracaoMin?: number
+  duracaoMax?: number
 }
 
-const SORT_WHITELIST = ['brinco', 'categoria', 'dataEntrada', 'pesoEntradaKg', 'status', 'createdAt']
+const SORT_WHITELIST = ['brinco', 'categoria', 'dataEntrada', 'pesoEntradaKg', 'pesoAtualKg', 'pesoInicialKg', 'gmdTotalKg', 'duracaoPesagemDias', 'status', 'createdAt']
+
+// Sentinela para "sem data de saída" nas comparações de intervalo abaixo.
+const MAX_DATE = new Date('9999-12-31')
+
+/**
+ * Decrementa quantidadeAtual do(s) lote(s) de origem depois que animais saem
+ * (venda, mortalidade, abate) e finaliza automaticamente qualquer lote que
+ * fique sem nenhum animal ativo — não faz sentido um lote continuar 'ativo'
+ * com 0 animais. Best-effort por lote: usado dentro de operações que já são
+ * "melhor esforço" (não deve bloquear a operação principal por causa disso).
+ */
+export async function ajustarLotesAposSaida(
+  animaisPorLote: Map<string, number>,
+  dataSaida: Date
+): Promise<void> {
+  for (const [loteId, qtd] of animaisPorLote) {
+    try {
+      await LoteGado.findByIdAndUpdate(loteId, { $inc: { quantidadeAtual: -qtd } })
+
+      const restantesAtivos = await Animal.countDocuments({ lote: loteId, status: 'ativo' })
+      if (restantesAtivos === 0) {
+        await LoteGado.findOneAndUpdate(
+          { _id: loteId, status: 'ativo' },
+          { $set: { status: 'finalizado', ativo: false, dataSaida } }
+        )
+      }
+    } catch (_) { /* best-effort, por lote */ }
+  }
+}
+
+/**
+ * Verifica se o brinco já está ocupado por OUTRO animal na mesma fazenda durante
+ * o período informado (dataEntrada → dataSaida). Compara datas em vez de apenas o
+ * status atual porque: (1) brincos físicos são reaproveitados — um animal antigo
+ * inativo não pode bloquear um novo animal que chegou depois dele sair; (2)
+ * lançamentos podem ser retroativos, então o status "no momento" nem sempre
+ * reflete quem estava com o brinco em uma data passada.
+ * Lança ValidationError em caso de conflito.
+ */
+export async function checkBrincoDisponivel(
+  brinco: number,
+  fazendaId: string,
+  dataEntrada: Date,
+  dataSaida?: Date,
+  excludeAnimalId?: string
+): Promise<void> {
+  const query: Record<string, unknown> = {
+    brinco,
+    fazenda: fazendaId,
+    dataEntrada: { $lt: dataSaida ?? MAX_DATE },
+    $or: [
+      { dataSaida: { $exists: false } },
+      { dataSaida: null },
+      { dataSaida: { $gt: dataEntrada } },
+    ],
+  }
+  if (excludeAnimalId) query._id = { $ne: excludeAnimalId }
+
+  const conflito = await Animal.findOne(query).select('_id status dataEntrada dataSaida').lean()
+  if (conflito) {
+    throw new ValidationError(
+      `Brinco ${brinco} já está em uso nesta fazenda no período informado ` +
+      `(animal ${conflito._id}, status "${conflito.status}", entrada ${new Date(conflito.dataEntrada).toLocaleDateString('pt-BR')}` +
+      `${conflito.dataSaida ? `, saída ${new Date(conflito.dataSaida).toLocaleDateString('pt-BR')}` : ''})`
+    )
+  }
+}
+
+export function syncPesagemStats(animal: any) {
+  const p: Array<{ data: Date; pesoKg: number }> = animal.pesagens
+  if (!p.length) return
+  animal.pesoInicialKg = p[0].pesoKg
+  animal.pesoAtualKg   = p[p.length - 1].pesoKg
+  if (p.length >= 2) {
+    const dias = Math.round((new Date(p[p.length - 1].data).getTime() - new Date(p[0].data).getTime()) / 86400000)
+    animal.duracaoPesagemDias = dias
+    animal.gmdTotalKg = dias > 0 ? (p[p.length - 1].pesoKg - p[0].pesoKg) / dias : 0
+  }
+}
 
 export async function createAnimal(data: CreateAnimalData): Promise<IAnimal> {
   const fazenda = await Fazenda.findById(data.fazenda).lean()
@@ -71,21 +159,53 @@ export async function createAnimal(data: CreateAnimalData): Promise<IAnimal> {
   const lote = await LoteGado.findById(data.lote).lean()
   if (!lote) throw new NotFoundError('Lote não encontrado')
 
-  return Animal.create(data)
+  await checkBrincoDisponivel(data.brinco, data.fazenda, data.dataEntrada)
+
+  try {
+    return await Animal.create(data)
+  } catch (err: any) {
+    // Rede de segurança: race condition entre a checagem acima e o insert, pega
+    // pelo índice único parcial do banco (status: 'ativo').
+    if (err?.code === 11000) {
+      throw new ValidationError(`Brinco ${data.brinco} já está em uso por um animal ativo nesta fazenda`)
+    }
+    throw err
+  }
 }
 
 export async function listAnimais(filters: ListAnimalFilters = {}) {
-  const { fazendaId, loteId, status, categoria, page = 1, limit = 20, sortBy = 'createdAt', sortOrder = 'desc' } = filters
+  const {
+    fazendaId, loteId, status, categoria,
+    page = 1, limit = 20, sortBy = 'createdAt', sortOrder = 'desc',
+    gmdMin, gmdMax, pesoAtualMin, pesoAtualMax, pesoInicialMin, pesoInicialMax, duracaoMin, duracaoMax,
+  } = filters
+  const { Types } = mongoose
   const query: Record<string, unknown> = {}
-  if (fazendaId) query.fazenda = fazendaId
-  if (loteId) query.lote = loteId
+  if (fazendaId) query.fazenda = new Types.ObjectId(fazendaId)
+  if (loteId) query.lote = new Types.ObjectId(loteId)
   if (status) query.status = status
   if (categoria) query.categoria = categoria
+
+  function rangeFilter(min: number | undefined, max: number | undefined) {
+    if (min === undefined && max === undefined) return undefined
+    const f: Record<string, number> = {}
+    if (min !== undefined) f.$gte = min
+    if (max !== undefined) f.$lte = max
+    return f
+  }
+  const gmdF    = rangeFilter(gmdMin, gmdMax)
+  const pAtualF = rangeFilter(pesoAtualMin, pesoAtualMax)
+  const pInicF  = rangeFilter(pesoInicialMin, pesoInicialMax)
+  const durF    = rangeFilter(duracaoMin, duracaoMax)
+  if (gmdF)    query.gmdTotalKg         = gmdF
+  if (pAtualF) query.pesoAtualKg        = pAtualF
+  if (pInicF)  query.pesoInicialKg      = pInicF
+  if (durF)    query.duracaoPesagemDias = durF
 
   const sortField = SORT_WHITELIST.includes(sortBy) ? sortBy : 'createdAt'
   const sortDir = sortOrder === 'asc' ? 1 : -1
 
-  const [data, total] = await Promise.all([
+  const [data, total, [agg]] = await Promise.all([
     Animal.find(query)
       .populate('fazenda', 'nome')
       .populate('lote', 'nome fase')
@@ -94,9 +214,34 @@ export async function listAnimais(filters: ListAnimalFilters = {}) {
       .limit(limit)
       .lean(),
     Animal.countDocuments(query),
+    Animal.aggregate([
+      { $match: query },
+      { $group: {
+        _id: null,
+        // Cai pra pesoEntradaKg quando ainda não há pesagem registrada —
+        // mesmo fallback já usado na exibição por linha (pesoUltimoAnimal
+        // no frontend), senão o resumo fica em branco logo após uma compra,
+        // antes do primeiro manejo de pesagem.
+        avgPesoAtualKg: { $avg: { $ifNull: ['$pesoAtualKg', '$pesoEntradaKg'] } },
+        avgGmdTotalKg:  { $avg: '$gmdTotalKg' },
+        // Referência histórica fixa: sempre o peso de entrada, mesmo depois
+        // que o animal já foi pesado várias vezes — não se confunde com
+        // avgPesoAtualKg, que passa a refletir o peso mais recente assim que
+        // a primeira pesagem é registrada.
+        avgPesoEntradaKg: { $avg: '$pesoEntradaKg' },
+      }},
+    ]),
   ])
 
-  return { data, total, page, limit }
+  const summary = agg
+    ? {
+        avgPesoAtualKg:   agg.avgPesoAtualKg ?? null,
+        avgGmdTotalKg:    agg.avgGmdTotalKg ?? null,
+        avgPesoEntradaKg: agg.avgPesoEntradaKg ?? null,
+      }
+    : { avgPesoAtualKg: null, avgGmdTotalKg: null, avgPesoEntradaKg: null }
+
+  return { data, total, page, limit, summary }
 }
 
 export async function getAnimalById(id: string) {
@@ -143,6 +288,7 @@ export async function addPesagem(
   }
 
   animal.pesagens.push({ ...pesagem, gmdDesdeAnterior } as any)
+  syncPesagemStats(animal)
   await animal.save()
 
   // Auto-create a ManejoAgro record so the weighing appears in the farm's manejo history
@@ -217,7 +363,7 @@ function mapCategoria(csvCat: string): CategoriaAnimal {
   return 'novilho'
 }
 
-function mapFaseFromCategoria(cat: CategoriaAnimal): string {
+export function mapFaseFromCategoria(cat: CategoriaAnimal): string {
   if (cat === 'bezerro' || cat === 'bezerra') return 'cria'
   if (cat === 'garrote') return 'recria'
   if (cat === 'novilho' || cat === 'novilha') return 'recria'
@@ -300,13 +446,6 @@ export async function importAnimaisCSV(
       continue
     }
 
-    // Skip if animal with same brinco already exists in this fazenda
-    const existing = await Animal.findOne({ brinco, fazenda: fazendaId }).lean()
-    if (existing) {
-      result.skipped++
-      continue
-    }
-
     try {
       const loteName = cols[iLote]?.trim() || 'Sem Lote'
       const categoria = mapCategoria(cols[iCategoria] ?? '')
@@ -316,6 +455,20 @@ export async function importAnimaisCSV(
       const dataPesagem = parseDate(cols[iData] ?? '')
       const pesoCompra  = parseBRNumber(cols[iPesoCompra] ?? '')
       const pesoEntradaKg = pesoCompra > 0 ? pesoCompra : (pesoPesagem > 0 ? pesoPesagem : 0)
+
+      const situacao = (cols[iSituacao] ?? '').toLowerCase()
+      const statusInicial: 'ativo' | 'morto' | 'vendido' | 'abatido' =
+        situacao === 'morto' ? 'morto' :
+        situacao === 'vendido' ? 'vendido' :
+        situacao === 'abatido' ? 'abatido' : 'ativo'
+      // Se a linha já chega com situação terminal, registra dataSaida (aproximada
+      // pela data da pesagem da linha, senão a própria entrada) — sem isso a
+      // checagem de disponibilidade de brinco abaixo não tem o que comparar.
+      const dataSaidaInicial = statusInicial !== 'ativo' ? (dataPesagem ?? dataEntrada) : undefined
+
+      // Checa se o brinco está livre no período — considera sobreposição de datas,
+      // não só o status atual, pois brincos físicos são reaproveitados.
+      await checkBrincoDisponivel(brinco, fazendaId, dataEntrada, dataSaidaInicial)
 
       // Resolve lote from mapping
       if (!loteCache[loteName]) {
@@ -353,9 +506,10 @@ export async function importAnimaisCSV(
         dataEntrada,
         pesoEntradaKg,
         criadoPor: criadoPorId,
-        status: 'ativo',
+        status: statusInicial,
         origem: 'comprado',
       }
+      if (dataSaidaInicial) animalData.dataSaida = dataSaidaInicial
 
       const brincoEletronico = cols[iEID]?.trim()
       if (brincoEletronico) animalData.brincoEletronico = brincoEletronico
@@ -369,11 +523,6 @@ export async function importAnimaisCSV(
       const valorAquisicao = parseBRNumber(cols[iCustoCpra] ?? '')
       if (valorAquisicao > 0) animalData.valorAquisicao = valorAquisicao
 
-      const situacao = (cols[iSituacao] ?? '').toLowerCase()
-      if (situacao === 'morto') animalData.status = 'morto'
-      else if (situacao === 'vendido') animalData.status = 'vendido'
-      else if (situacao === 'abatido') animalData.status = 'abatido'
-
       // Create the animal
       const animal = await Animal.create(animalData)
 
@@ -385,6 +534,7 @@ export async function importAnimaisCSV(
           gmdDesdeAnterior = (pesoPesagem - pesoEntradaKg) / dias
         }
         animal.pesagens.push({ data: dataPesagem, pesoKg: pesoPesagem, gmdDesdeAnterior } as any)
+        syncPesagemStats(animal)
         await animal.save()
       }
 
@@ -395,6 +545,7 @@ export async function importAnimaisCSV(
 
       result.imported++
     } catch (err: any) {
+      if (err instanceof ValidationError) result.skipped++
       result.errors.push(`Linha ${i + 1} (brinco ${brinco}): ${err.message}`)
     }
   }
@@ -445,7 +596,14 @@ export async function importPesagemCSV(
     }
 
     try {
-      const animal = await Animal.findOne({ brinco: { $in: [brinco, String(brinco)] }, fazenda: fazendaId })
+      // Restrito ao animal ATIVO com esse brinco: como o número é reaproveitado,
+      // pode haver registros antigos (vendido/morto/abatido) com o mesmo brinco
+      // nesta fazenda — a pesagem deve valer para quem está com o brinco agora.
+      const animal = await Animal.findOne({
+        brinco: { $in: [brinco, String(brinco)] },
+        fazenda: fazendaId,
+        status: 'ativo',
+      })
       if (!animal) { result.notFound++; continue }
 
       // Skip if animal already has a pesagem on the same calendar day
@@ -463,6 +621,7 @@ export async function importPesagemCSV(
       }
 
       animal.pesagens.push({ data: dataPesagem, pesoKg, gmdDesdeAnterior } as any)
+      syncPesagemStats(animal)
       await animal.save()
       result.imported++
     } catch (err: any) {
@@ -471,4 +630,44 @@ export async function importPesagemCSV(
   }
 
   return result
+}
+
+export async function moverAnimaisParaLote(data: {
+  animalIds: string[]
+  loteId: string
+  observacao?: string
+  criadoPorId: string
+}) {
+  const { Types } = mongoose
+  const loteDestino = await LoteGado.findById(data.loteId).lean()
+  if (!loteDestino) throw new NotFoundError('Lote de destino não encontrado')
+
+  const animals = await Animal.find({ _id: { $in: data.animalIds } }).select('fazenda lote')
+  if (!animals.length) throw new NotFoundError('Nenhum animal encontrado')
+
+  // tally source lotes for count adjustments
+  const sourceDeltas = new Map<string, number>()
+  for (const a of animals) {
+    const src = a.lote.toString()
+    sourceDeltas.set(src, (sourceDeltas.get(src) ?? 0) + 1)
+  }
+
+  await Animal.updateMany({ _id: { $in: data.animalIds } }, { $set: { lote: new Types.ObjectId(data.loteId) } })
+
+  for (const [loteId, count] of sourceDeltas) {
+    await LoteGado.findByIdAndUpdate(loteId, { $inc: { quantidadeAtual: -count } })
+  }
+  await LoteGado.findByIdAndUpdate(data.loteId, { $inc: { quantidadeAtual: animals.length } })
+
+  await ManejoAgro.create({
+    fazenda: animals[0].fazenda,
+    lote: new Types.ObjectId(data.loteId),
+    animaisAlvo: data.animalIds.map(id => new Types.ObjectId(id)),
+    data: new Date(),
+    tipoManejo: 'outro',
+    observacao: data.observacao ?? `Transferência para lote ${loteDestino.nome}`,
+    criadoPor: new Types.ObjectId(data.criadoPorId),
+  })
+
+  return { moved: animals.length }
 }

@@ -198,9 +198,12 @@ export async function getKpiOperacionalFazenda(fazendaId: string): Promise<KpiOp
 
   const faseMap: Record<string, { qtd: number; pesoTotal: number }> = {}
   for (const l of lotes) {
-    if (!faseMap[l.fase]) faseMap[l.fase] = { qtd: 0, pesoTotal: 0 }
-    faseMap[l.fase].qtd += l.quantidadeAtual
-    faseMap[l.fase].pesoTotal += l.pesoAtualTotalKg ?? l.pesoEntradaTotalKg
+    // Lote recém-criado, ainda sem animais atribuídos, pode não ter fase
+    // classificada ainda (ver loteService.recalcularClassificacaoLote)
+    const fase = l.fase ?? 'sem_classificacao'
+    if (!faseMap[fase]) faseMap[fase] = { qtd: 0, pesoTotal: 0 }
+    faseMap[fase].qtd += l.quantidadeAtual
+    faseMap[fase].pesoTotal += l.pesoAtualTotalKg ?? l.pesoEntradaTotalKg
   }
 
   return {
