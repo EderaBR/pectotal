@@ -52,11 +52,13 @@ router.post('/', auth, requirePerfil('proprietario', 'gestor', 'operacional'), a
       nome:              z.string().min(1).max(100),
       fazenda:           z.string().min(1),
       area:              z.string().optional(),
-      fase:              FaseEnum,
-      categoria:         CategoriaEnum,
+      // Não exigidos — derivados automaticamente dos animais atribuídos ao
+      // lote (ver loteService.recalcularClassificacaoLote)
+      fase:              FaseEnum.optional(),
+      categoria:         CategoriaEnum.optional(),
       dataEntrada:       z.string().transform(s => new Date(s)),
-      quantidadeEntrada: z.number().int().min(1),
-      pesoEntradaTotalKg: z.number().min(0),
+      quantidadeEntrada: z.number().int().min(0).optional(),
+      pesoEntradaTotalKg: z.number().min(0).optional(),
       observacao:        z.string().optional(),
     })
     const parsed = schema.safeParse(req.body)
@@ -90,11 +92,12 @@ router.patch('/:id', auth, requirePerfil('proprietario', 'gestor', 'operacional'
 router.post('/:id/mover-area', auth, requirePerfil('proprietario', 'gestor', 'operacional'), async (req, res, next) => {
   try {
     const schema = z.object({
-      areaId: z.string().nullable(),
+      areaId:    z.string().nullable(),
+      piqueteId: z.string().nullable().optional(),
     })
     const parsed = schema.safeParse(req.body)
     if (!parsed.success) return next(new ValidationError(parsed.error.issues[0]?.message ?? 'Dados inválidos'))
-    const lote = await svc.movimentarArea(req.params.id, parsed.data.areaId)
+    const lote = await svc.movimentarArea(req.params.id, parsed.data.areaId, parsed.data.piqueteId ?? null)
     res.json(lote)
   } catch (err) { next(err) }
 })

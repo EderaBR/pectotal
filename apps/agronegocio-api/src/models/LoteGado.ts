@@ -13,8 +13,12 @@ export interface ILoteGado extends Document {
   nome: string
   fazenda: mongoose.Types.ObjectId
   area?: mongoose.Types.ObjectId       // AreaAgro atual
-  fase: FaseProdutiva
-  categoria: CategoriaAnimal
+  // Não exigidos na criação — derivados automaticamente da categoria
+  // predominante dos animais atribuídos ao lote (ver loteService.
+  // recalcularClassificacaoLote), recalculados a cada atribuição/entrada.
+  // Continuam editáveis manualmente para correção pontual.
+  fase?: FaseProdutiva
+  categoria?: CategoriaAnimal
   status: StatusLote
 
   dataEntrada: Date
@@ -29,6 +33,7 @@ export interface ILoteGado extends Document {
 
   historicoPosicao: Array<{
     area: mongoose.Types.ObjectId
+    piquete?: mongoose.Types.ObjectId
     dataEntrada: Date
     dataSaida?: Date
   }>
@@ -57,9 +62,14 @@ export interface IAnimal extends Document {
   dataNascimento?: Date
   dataEntrada: Date
   pesoEntradaKg?: number
+  pesoAtualKg?: number
+  pesoInicialKg?: number
+  gmdTotalKg?: number
+  duracaoPesagemDias?: number
   expectativaPesoCompraKg?: number
   valorAquisicao?: number
   dataCompra?: Date
+  compraId?: mongoose.Types.ObjectId    // origem: CompraAnimal que gerou este registro
   foto?: string                         // URL
   sisbov?: string
   origem: OrigemAnimal
@@ -102,24 +112,23 @@ const LoteGadoSchema = new Schema<ILoteGado>(
     fase: {
       type: String,
       enum: ['cria', 'recria', 'engorda', 'terminacao', 'reproducao'],
-      required: true,
     },
     categoria: {
       type: String,
       enum: ['bezerro', 'bezerra', 'garrote', 'novilho', 'novilha', 'touro', 'vaca', 'boi'],
-      required: true,
     },
     status: { type: String, enum: ['ativo', 'finalizado', 'abatido', 'vendido'], default: 'ativo' },
     dataEntrada: { type: Date, required: true },
     dataSaida:   { type: Date },
-    quantidadeEntrada: { type: Number, required: true, min: 0 },
+    quantidadeEntrada: { type: Number, default: 0, min: 0 },
     quantidadeAtual:   { type: Number, required: true, min: 0 },
-    pesoEntradaTotalKg: { type: Number, required: true, min: 0 },
+    pesoEntradaTotalKg: { type: Number, default: 0, min: 0 },
     pesoAtualTotalKg:   { type: Number },
     pesoSaidaTotalKg:   { type: Number },
     historicoPosicao: [
       {
         area:        { type: Schema.Types.ObjectId, ref: 'AreaAgro', required: true },
+        piquete:     { type: Schema.Types.ObjectId, ref: 'Piquete' },
         dataEntrada: { type: Date, required: true },
         dataSaida:   { type: Date },
         _id: false,
@@ -152,9 +161,14 @@ const AnimalSchema = new Schema<IAnimal>(
     dataNascimento: { type: Date },
     dataEntrada:    { type: Date, required: true },
     pesoEntradaKg:           { type: Number, min: 0 },
+    pesoAtualKg:             { type: Number, min: 0 },
+    pesoInicialKg:           { type: Number, min: 0 },
+    gmdTotalKg:              { type: Number },
+    duracaoPesagemDias:      { type: Number, min: 0 },
     expectativaPesoCompraKg: { type: Number, min: 0 },
     valorAquisicao: { type: Number },
     dataCompra:     { type: Date },
+    compraId:       { type: Schema.Types.ObjectId, ref: 'CompraAnimal' },
     foto:           { type: String },
     sisbov:         { type: String },
     origem: {
@@ -201,7 +215,16 @@ LoteGadoSchema.index({ fazenda: 1, status: 1 })
 LoteGadoSchema.index({ fase: 1, status: 1 })
 AnimalSchema.index({ lote: 1, status: 1 })
 AnimalSchema.index({ fazenda: 1, status: 1 })
-AnimalSchema.index({ brinco: 1, fazenda: 1 }, { unique: true })
+AnimalSchema.index({ compraId: 1 })
+// Único apenas entre animais ATIVOS: brincos físicos são reaproveitados, então o
+// mesmo número pode voltar a existir na mesma fazenda depois que o animal anterior
+// sai (vendido/morto/abatido). A checagem "real" (que também cobre lançamentos
+// retroativos) é feita em animalAgroService.checkBrincoDisponivel, comparando
+// dataEntrada/dataSaida; este índice é a rede de segurança no nível do banco.
+AnimalSchema.index(
+  { brinco: 1, fazenda: 1 },
+  { unique: true, partialFilterExpression: { status: 'ativo' } }
+)
 
 export const LoteGado = mongoose.model<ILoteGado>('LoteGado', LoteGadoSchema)
 export const Animal   = mongoose.model<IAnimal>('Animal', AnimalSchema)

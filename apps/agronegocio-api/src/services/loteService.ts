@@ -1,17 +1,21 @@
-import { LoteGado, ILoteGado, Animal } from '../models/LoteGado'
+import { LoteGado, ILoteGado, Animal, CategoriaAnimal } from '../models/LoteGado'
 import { Fazenda } from '../models/Fazenda'
 import { AreaAgro } from '../models/AreaAgro'
+import { mapFaseFromCategoria } from './animalAgroService'
 import { NotFoundError, ValidationError } from '@ederamgmt/shared-auth'
 
 export interface CreateLoteData {
   nome: string
   fazenda: string
   area?: string
-  fase: 'cria' | 'recria' | 'engorda' | 'terminacao' | 'reproducao'
-  categoria: 'bezerro' | 'bezerra' | 'garrote' | 'novilho' | 'novilha' | 'touro' | 'vaca' | 'boi'
+  // Não exigidos — o lote é só um agrupador; fase/categoria são derivados
+  // automaticamente assim que animais forem atribuídos a ele (compra, CSV,
+  // etc). Ainda podem ser informados manualmente se já souber de antemão.
+  fase?: 'cria' | 'recria' | 'engorda' | 'terminacao' | 'reproducao'
+  categoria?: 'bezerro' | 'bezerra' | 'garrote' | 'novilho' | 'novilha' | 'touro' | 'vaca' | 'boi'
   dataEntrada: Date
-  quantidadeEntrada: number
-  pesoEntradaTotalKg: number
+  quantidadeEntrada?: number
+  pesoEntradaTotalKg?: number
   observacao?: string
   criadoPor: string
 }
@@ -51,13 +55,37 @@ export async function createLote(data: CreateLoteData): Promise<ILoteGado> {
 
   const loteData: Record<string, unknown> = {
     ...data,
-    quantidadeAtual: data.quantidadeEntrada,
+    quantidadeEntrada: data.quantidadeEntrada ?? 0,
+    quantidadeAtual: 0,
+    pesoEntradaTotalKg: data.pesoEntradaTotalKg ?? 0,
     historicoPosicao: data.area
       ? [{ area: data.area, dataEntrada: data.dataEntrada }]
       : [],
   }
 
   return LoteGado.create(loteData)
+}
+
+/**
+ * Recalcula fase/categoria do lote a partir da categoria PREDOMINANTE entre
+ * os animais atualmente ativos nele. Chamado sempre que um lote ganha
+ * animais (ex.: compraAnimalService.atribuirAnimaisCompra) — é assim que o
+ * lote "aprende" sua classificação, em vez de exigi-la na criação. Lote sem
+ * nenhum animal ativo não tem classificação alterada (mantém o que já tinha).
+ */
+export async function recalcularClassificacaoLote(loteId: string): Promise<void> {
+  const [predominante] = await Animal.aggregate([
+    { $match: { lote: new (require('mongoose').Types.ObjectId)(loteId), status: 'ativo' } },
+    { $group: { _id: '$categoria', qtd: { $sum: 1 } } },
+    { $sort: { qtd: -1 } },
+    { $limit: 1 },
+  ])
+  if (!predominante) return
+
+  const categoria = predominante._id as CategoriaAnimal
+  await LoteGado.findByIdAndUpdate(loteId, {
+    $set: { categoria, fase: mapFaseFromCategoria(categoria) },
+  })
 }
 
 export async function listLotes(filters: ListLoteFilters = {}) {
@@ -89,6 +117,7 @@ export async function getLoteById(id: string) {
   const lote = await LoteGado.findById(id)
     .populate('fazenda', 'nome')
     .populate('area', 'nome tipo')
+    .populate('historicoPosicao.area', 'nome')
     .lean()
   if (!lote) throw new NotFoundError('Lote não encontrado')
   return lote
@@ -111,7 +140,7 @@ export async function updateLote(id: string, data: UpdateLoteData) {
   return lote
 }
 
-export async function movimentarArea(id: string, novaAreaId: string | null): Promise<ILoteGado> {
+export async function movimentarArea(id: string, novaAreaId: string | null, piqueteId?: string | null): Promise<ILoteGado> {
   const lote = await LoteGado.findById(id)
   if (!lote) throw new NotFoundError('Lote não encontrado')
   if (lote.status !== 'ativo') throw new ValidationError('Lote não está ativo', 'LOTE_NAO_ATIVO')
@@ -130,7 +159,9 @@ export async function movimentarArea(id: string, novaAreaId: string | null): Pro
     const area = await AreaAgro.findById(novaAreaId).lean()
     if (!area) throw new NotFoundError('Área não encontrada')
     lote.area = new (require('mongoose').Types.ObjectId)(novaAreaId)
-    lote.historicoPosicao.push({ area: lote.area, dataEntrada: now } as any)
+    const posicaoEntry: any = { area: lote.area, dataEntrada: now }
+    if (piqueteId) posicaoEntry.piquete = new (require('mongoose').Types.ObjectId)(piqueteId)
+    lote.historicoPosicao.push(posicaoEntry)
   } else {
     lote.area = undefined
   }

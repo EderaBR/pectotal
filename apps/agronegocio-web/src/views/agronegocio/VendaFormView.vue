@@ -84,6 +84,9 @@ watch(searchText, () => {
 const form = ref({
   data: new Date().toISOString().slice(0, 10),
   comprador: '',
+  // Frigorífico (abate) é o único tipo sujeito a acerto por rendimento de
+  // carcaça depois — terminador (venda entre fazendas) não tem abate.
+  tipoVenda: 'outro' as 'frigorifico' | 'terminador' | 'outro',
   vendaEm: 'cabeca' as 'cabeca' | 'kg' | 'arroba',
   pesoTotalKg: 0,
   arrobasTotais: 0,
@@ -95,6 +98,13 @@ const form = ref({
   observacao: '',
 })
 
+// Peso Total e Arrobas Totais são pré-calculados a partir dos animais
+// selecionados (peso ÷ 30 = estimativa de arroba "em pé", padrão do mercado
+// assumindo ~50% de rendimento) — mas o usuário pode sobrescrever a qualquer
+// momento; uma vez editado manualmente, o auto-cálculo para de mexer no campo.
+const pesoTotalEditadoManualmente = ref(false)
+const arrobasEditadoManualmente = ref(false)
+
 // Selected animals: animalId → destino string
 const selectedAnimais = ref<Record<string, string>>({})
 
@@ -103,15 +113,99 @@ const selectedAnimais = ref<Record<string, string>>({})
 // porque nesse ponto o animal já está com status 'vendido', fora da lista de ativos.
 interface AnimalSnapshot {
   animalId: string; brinco: number | string; nome?: string; raca?: string
-  categoria?: string; pesoKg?: number; destino?: string
+  categoria?: string; pesoKg?: number; destino?: string; loteNome?: string
 }
 const vendaAnimaisSnapshot = ref<AnimalSnapshot[]>([])
 const vendaValorTotalPersistido = ref<number | null>(null)
+
+// ── Rendimento de carcaça (só relevante para tipoVenda='frigorifico' + arroba) ─
+interface RendimentoCarcaca {
+  percentualRendimento?: number; pesoCarcacaTotalKg: number; arrobasApuradas: number
+  valorTotalApurado: number; romaneio?: string; observacao?: string; dataApuracao: string
+}
+const vendaStatusApuracao = ref<'nao_aplicavel' | 'pendente' | 'apurado'>('nao_aplicavel')
+const vendaEstimativaArrobasTotais = ref<number | null>(null)
+const vendaEstimativaValorTotal = ref<number | null>(null)
+const vendaRendimentoCarcaca = ref<RendimentoCarcaca | null>(null)
+
+const registrandoRendimento = ref(false)
+const submittingRendimento = ref(false)
+const rendimentoForm = ref({
+  modo: 'peso' as 'peso' | 'percentual',
+  pesoCarcacaTotalKg: 0,
+  percentualRendimento: 0,
+  romaneio: '',
+  observacao: '',
+  dataApuracao: new Date().toISOString().slice(0, 10),
+})
+
+function abrirFormRendimento() {
+  const r = vendaRendimentoCarcaca.value
+  if (r) {
+    rendimentoForm.value = {
+      modo: r.percentualRendimento != null ? 'percentual' : 'peso',
+      pesoCarcacaTotalKg: r.pesoCarcacaTotalKg ?? 0,
+      percentualRendimento: r.percentualRendimento ?? 0,
+      romaneio: r.romaneio ?? '',
+      observacao: r.observacao ?? '',
+      dataApuracao: r.dataApuracao?.slice(0, 10) ?? new Date().toISOString().slice(0, 10),
+    }
+  }
+  registrandoRendimento.value = true
+}
+
+async function submitRendimento() {
+  submittingRendimento.value = true
+  try {
+    const body: Record<string, unknown> = {
+      romaneio: rendimentoForm.value.romaneio || undefined,
+      observacao: rendimentoForm.value.observacao || undefined,
+      dataApuracao: rendimentoForm.value.dataApuracao || undefined,
+    }
+    if (rendimentoForm.value.modo === 'peso') body.pesoCarcacaTotalKg = rendimentoForm.value.pesoCarcacaTotalKg
+    else body.percentualRendimento = rendimentoForm.value.percentualRendimento
+
+    await apiFetch(`/vendas-animais/${route.params.id}/rendimento`, { method: 'PATCH', body: JSON.stringify(body) })
+    registrandoRendimento.value = false
+    await loadVenda()
+  } catch (e: any) { alert(e.message) }
+  finally { submittingRendimento.value = false }
+}
 
 const selectedIds = computed(() => Object.keys(selectedAnimais.value))
 
 function pesoAtual(a: Animal) {
   return a.pesagens.length ? a.pesagens[a.pesagens.length - 1].pesoKg : a.pesoEntradaKg
+}
+
+function somaPesoSelecionados(): number {
+  return selectedIds.value.reduce((sum, id) => {
+    const a = animaisCache.value[id]
+    return sum + (a ? pesoAtual(a) : 0)
+  }, 0)
+}
+
+// Auto-preenche Peso Total com a soma dos pesos dos animais selecionados,
+// contanto que o usuário não tenha digitado nele manualmente.
+watch([selectedIds, () => form.value.vendaEm], () => {
+  if (isEdit.value || form.value.vendaEm === 'cabeca' || pesoTotalEditadoManualmente.value) return
+  form.value.pesoTotalKg = Math.round(somaPesoSelecionados() * 10) / 10
+})
+
+// Auto-preenche Arrobas Totais a partir do Peso Total (÷30 = estimativa "em
+// pé"), contanto que o usuário não tenha digitado manualmente nesse campo.
+watch([() => form.value.pesoTotalKg, () => form.value.vendaEm], () => {
+  if (isEdit.value || form.value.vendaEm !== 'arroba' || arrobasEditadoManualmente.value) return
+  form.value.arrobasTotais = Math.round((form.value.pesoTotalKg / 30) * 100) / 100
+})
+
+function resetPesoTotalAuto() {
+  pesoTotalEditadoManualmente.value = false
+  form.value.pesoTotalKg = Math.round(somaPesoSelecionados() * 10) / 10
+}
+function resetArrobasAuto() {
+  arrobasEditadoManualmente.value = false
+  form.value.arrobasTotais = Math.round((form.value.pesoTotalKg / 30) * 100) / 100
 }
 
 function toggleAnimal(a: Animal) {
@@ -215,6 +309,7 @@ async function loadVenda() {
     fazendaId.value = venda.fazenda?._id ?? venda.fazenda
     form.value.data = venda.data?.slice(0, 10) ?? ''
     form.value.comprador = venda.comprador ?? ''
+    form.value.tipoVenda = venda.tipoVenda ?? 'outro'
     form.value.vendaEm = venda.vendaEm
     form.value.pesoTotalKg = venda.pesoTotalKg ?? 0
     form.value.arrobasTotais = venda.arrobasTotais ?? 0
@@ -226,6 +321,10 @@ async function loadVenda() {
     form.value.observacao = venda.observacao ?? ''
     vendaAnimaisSnapshot.value = venda.animaisSnapshot ?? []
     vendaValorTotalPersistido.value = venda.valorTotal ?? null
+    vendaStatusApuracao.value = venda.statusApuracaoRendimento ?? 'nao_aplicavel'
+    vendaEstimativaArrobasTotais.value = venda.estimativaArrobasTotais ?? null
+    vendaEstimativaValorTotal.value = venda.estimativaValorTotal ?? null
+    vendaRendimentoCarcaca.value = venda.rendimentoCarcaca ?? null
   } catch (_) { error.value = 'Erro ao carregar venda' }
   finally { loading.value = false }
 }
@@ -251,6 +350,7 @@ async function submit() {
       fazenda: fazendaId.value,
       data: form.value.data,
       comprador: form.value.comprador || undefined,
+      tipoVenda: form.value.tipoVenda,
       vendaEm: form.value.vendaEm,
       pesoTotalKg: form.value.vendaEm !== 'cabeca' ? form.value.pesoTotalKg || undefined : undefined,
       arrobasTotais: form.value.vendaEm === 'arroba' ? form.value.arrobasTotais || undefined : undefined,
@@ -311,6 +411,16 @@ function cancel() {
       <!-- Modalidade e Valores -->
       <div class="bg-white rounded-xl border border-gray-200 p-5">
         <h2 class="font-semibold text-gray-800 mb-4">Modalidade e Preço</h2>
+        <div class="mb-4">
+          <label class="text-xs text-gray-500 mb-1 block">Tipo de Comprador</label>
+          <div class="flex gap-6">
+            <label v-for="opt in [{ v: 'frigorifico', l: 'Frigorífico (abate)' }, { v: 'terminador', l: 'Terminador (fazenda)' }, { v: 'outro', l: 'Outro' }]"
+              :key="opt.v" class="flex items-center gap-2 cursor-pointer">
+              <input type="radio" v-model="form.tipoVenda" :value="opt.v" :disabled="isEdit" />
+              <span class="text-sm">{{ opt.l }}</span>
+            </label>
+          </div>
+        </div>
         <div class="flex gap-6 mb-4">
           <label v-for="opt in [{ v: 'cabeca', l: 'Por Cabeça' }, { v: 'kg', l: 'Por Kg' }, { v: 'arroba', l: 'Por Arroba' }]"
             :key="opt.v" class="flex items-center gap-2 cursor-pointer">
@@ -320,12 +430,18 @@ function cancel() {
         </div>
         <div class="grid grid-cols-2 gap-4">
           <div v-if="form.vendaEm !== 'cabeca'">
-            <label class="text-xs text-gray-500 mb-1 block">Peso Total (kg)</label>
-            <input v-model.number="form.pesoTotalKg" type="number" min="0" step="0.1" class="input-field w-full" :disabled="isEdit" />
+            <label class="text-xs text-gray-500 mb-1 flex items-center justify-between">
+              <span>Peso Total (kg)</span>
+              <button v-if="!isEdit && pesoTotalEditadoManualmente" type="button" @click="resetPesoTotalAuto" class="text-blue-600 hover:underline font-normal normal-case">↺ usar soma dos selecionados</button>
+            </label>
+            <input v-model.number="form.pesoTotalKg" @input="pesoTotalEditadoManualmente = true" type="number" min="0" step="0.1" class="input-field w-full" :disabled="isEdit" />
           </div>
           <div v-if="form.vendaEm === 'arroba'">
-            <label class="text-xs text-gray-500 mb-1 block">Arrobas Totais</label>
-            <input v-model.number="form.arrobasTotais" type="number" min="0" step="0.01" class="input-field w-full" :disabled="isEdit" />
+            <label class="text-xs text-gray-500 mb-1 flex items-center justify-between">
+              <span>Arrobas Totais</span>
+              <button v-if="!isEdit && arrobasEditadoManualmente" type="button" @click="resetArrobasAuto" class="text-blue-600 hover:underline font-normal normal-case">↺ recalcular (peso ÷ 30)</button>
+            </label>
+            <input v-model.number="form.arrobasTotais" @input="arrobasEditadoManualmente = true" type="number" min="0" step="0.01" class="input-field w-full" :disabled="isEdit" />
           </div>
           <div>
             <label class="text-xs text-gray-500 mb-1 block">
@@ -408,6 +524,7 @@ function cancel() {
                   <button v-if="!isEdit" type="button" @click="setAnimaisSort('categoria')" class="flex items-center gap-1">Categoria {{ animaisSortIcon('categoria') }}</button>
                   <span v-else>Categoria</span>
                 </th>
+                <th v-if="isEdit" class="px-3 py-2 text-left font-medium">Lote</th>
                 <th class="px-3 py-2 text-right font-medium">
                   <button v-if="!isEdit" type="button" @click="setAnimaisSort('pesoEntradaKg')" class="flex items-center gap-1 ml-auto">Peso Atual {{ animaisSortIcon('pesoEntradaKg') }}</button>
                   <span v-else>Peso Atual</span>
@@ -443,11 +560,12 @@ function cancel() {
                 <td class="px-3 py-2 font-mono font-medium">{{ a.brinco }}</td>
                 <td class="px-3 py-2">{{ a.raca ?? '—' }}</td>
                 <td class="px-3 py-2">{{ a.categoria ? (CAT_LABELS[a.categoria] ?? a.categoria) : '—' }}</td>
+                <td class="px-3 py-2">{{ a.loteNome ?? '—' }}</td>
                 <td class="px-3 py-2 text-right">{{ a.pesoKg != null ? `${a.pesoKg.toFixed(1)} kg` : '—' }}</td>
                 <td class="px-3 py-2">{{ a.destino || '—' }}</td>
               </tr>
               <tr v-if="isEdit && vendaAnimaisSnapshot.length === 0">
-                <td colspan="5" class="px-3 py-6 text-center text-gray-400">Nenhum animal registrado nesta venda</td>
+                <td colspan="6" class="px-3 py-6 text-center text-gray-400">Nenhum animal registrado nesta venda</td>
               </tr>
             </tbody>
           </table>
@@ -510,6 +628,72 @@ function cancel() {
               <span class="text-gray-500">Frete {{ form.fretePagoPeloComprador ? '(comprador)' : '' }}:</span>
               <span>{{ (form.frete || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) }}</span>
             </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Rendimento de Carcaça — só se aplica a venda por arroba para frigorífico -->
+      <div v-if="isEdit && form.tipoVenda === 'frigorifico' && form.vendaEm === 'arroba'"
+        class="bg-white rounded-xl border p-5"
+        :class="vendaStatusApuracao === 'pendente' ? 'border-amber-300 bg-amber-50/40' : 'border-gray-200'">
+        <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
+          <h2 class="font-semibold text-gray-800 flex items-center gap-2">
+            Rendimento de Carcaça
+            <span v-if="vendaStatusApuracao === 'pendente'" class="text-xs font-medium px-2 py-0.5 rounded-full bg-amber-100 text-amber-700">Apuração pendente</span>
+            <span v-else-if="vendaStatusApuracao === 'apurado'" class="text-xs font-medium px-2 py-0.5 rounded-full bg-green-100 text-green-700">Apurado</span>
+          </h2>
+          <button v-if="!registrandoRendimento" type="button" @click="abrirFormRendimento" class="text-xs text-blue-600 hover:underline">
+            {{ vendaStatusApuracao === 'apurado' ? 'Corrigir apuração' : 'Registrar apuração' }}
+          </button>
+        </div>
+
+        <div class="text-sm text-gray-500 mb-3">
+          Estimativa em pé (peso vivo ÷ 30): {{ (vendaEstimativaArrobasTotais ?? 0).toFixed(2) }} @ —
+          {{ (vendaEstimativaValorTotal ?? 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) }}
+        </div>
+
+        <div v-if="vendaRendimentoCarcaca && !registrandoRendimento" class="grid grid-cols-2 gap-3 text-sm bg-green-50/60 rounded-lg p-3">
+          <div><span class="text-gray-500">Peso carcaça:</span> {{ vendaRendimentoCarcaca.pesoCarcacaTotalKg.toFixed(1) }} kg</div>
+          <div><span class="text-gray-500">Rendimento:</span> {{ vendaRendimentoCarcaca.percentualRendimento != null ? vendaRendimentoCarcaca.percentualRendimento.toFixed(2) + '%' : '—' }}</div>
+          <div><span class="text-gray-500">Arrobas apuradas:</span> {{ vendaRendimentoCarcaca.arrobasApuradas.toFixed(2) }} @</div>
+          <div><span class="text-gray-500">Valor final:</span> <span class="font-medium text-green-700">{{ vendaRendimentoCarcaca.valorTotalApurado.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) }}</span></div>
+          <div v-if="vendaRendimentoCarcaca.romaneio"><span class="text-gray-500">Romaneio:</span> {{ vendaRendimentoCarcaca.romaneio }}</div>
+          <div><span class="text-gray-500">Data apuração:</span> {{ new Date(vendaRendimentoCarcaca.dataApuracao).toLocaleDateString('pt-BR') }}</div>
+          <div v-if="vendaRendimentoCarcaca.observacao" class="col-span-2"><span class="text-gray-500">Obs.:</span> {{ vendaRendimentoCarcaca.observacao }}</div>
+        </div>
+
+        <div v-if="registrandoRendimento" class="space-y-3 mt-3 border-t pt-3">
+          <div class="flex gap-4 text-sm">
+            <label class="flex items-center gap-2 cursor-pointer"><input type="radio" v-model="rendimentoForm.modo" value="peso" /> Peso de carcaça (kg)</label>
+            <label class="flex items-center gap-2 cursor-pointer"><input type="radio" v-model="rendimentoForm.modo" value="percentual" /> % de rendimento</label>
+          </div>
+          <div class="grid grid-cols-2 gap-4">
+            <div v-if="rendimentoForm.modo === 'peso'">
+              <label class="text-xs text-gray-500 mb-1 block">Peso de Carcaça Total (kg)</label>
+              <input v-model.number="rendimentoForm.pesoCarcacaTotalKg" type="number" min="0" step="0.1" class="input-field w-full" />
+            </div>
+            <div v-else>
+              <label class="text-xs text-gray-500 mb-1 block">Rendimento (%)</label>
+              <input v-model.number="rendimentoForm.percentualRendimento" type="number" min="0" max="100" step="0.01" class="input-field w-full" />
+            </div>
+            <div>
+              <label class="text-xs text-gray-500 mb-1 block">Romaneio / NF do frigorífico</label>
+              <input v-model="rendimentoForm.romaneio" placeholder="Opcional" class="input-field w-full" />
+            </div>
+            <div>
+              <label class="text-xs text-gray-500 mb-1 block">Data da apuração</label>
+              <input v-model="rendimentoForm.dataApuracao" type="date" class="input-field w-full" />
+            </div>
+            <div class="col-span-2">
+              <label class="text-xs text-gray-500 mb-1 block">Observação</label>
+              <textarea v-model="rendimentoForm.observacao" rows="2" placeholder="Opcional" class="input-field w-full" />
+            </div>
+          </div>
+          <div class="flex gap-2 justify-end">
+            <button type="button" @click="registrandoRendimento = false" class="btn-secondary px-4 text-sm">Cancelar</button>
+            <button type="button" :disabled="submittingRendimento" @click="submitRendimento" class="btn-primary px-4 text-sm">
+              {{ submittingRendimento ? 'Salvando...' : 'Confirmar Apuração' }}
+            </button>
           </div>
         </div>
       </div>

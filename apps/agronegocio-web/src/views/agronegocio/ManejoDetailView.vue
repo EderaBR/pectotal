@@ -27,7 +27,18 @@ interface Manejo {
   }
   dadosPesagem?: {
     quantidadeAnimais: number; pesoTotalKg: number
-    pesagens?: Array<{ brinco: string; pesoKg: number }>
+    pesagens?: Array<{
+      brinco: string; pesoKg: number
+      gmdDesdeAnterior?: number | null
+      pesoEntradaKg?: number | null
+      primeiraPesagemPesoKg?: number | null
+      primeiraPesagemData?: string | null
+    }>
+  }
+  dadosTrocaLote?: {
+    loteDestino?: { _id: string; nome: string }
+    executado: boolean
+    executadoEm?: string
   }
   custoTotal?: number
   responsavel?: string
@@ -51,6 +62,24 @@ const editForm = ref({ data: '', responsavel: '', observacao: '' })
 const editLoteAnimais    = ref<Array<{ _id: string; brinco: number; nome?: string }>>([])
 const editSelectedAnimais = ref<string[]>([])
 const editAnimaisLoading  = ref(false)
+const editPesagemPorAnimal = ref<Array<{ animalId: string; brinco: number; pesoKg: number | null }>>([])
+
+function buildEditPesagens() {
+  if (!manejo.value || manejo.value.tipoManejo !== 'pesagem') {
+    editPesagemPorAnimal.value = []
+    return
+  }
+  const pesagensExistentes = manejo.value.dadosPesagem?.pesagens ?? []
+  const pesoByBrinco = new Map(pesagensExistentes.map(p => [p.brinco, p.pesoKg]))
+  const fonte = editLoteAnimais.value.length > 0
+    ? editLoteAnimais.value
+    : manejo.value.animaisAlvo.map(a => ({ _id: a._id, brinco: a.brinco, nome: a.nome }))
+  editPesagemPorAnimal.value = fonte.map(a => ({
+    animalId: a._id,
+    brinco:   a.brinco,
+    pesoKg:   pesoByBrinco.get(String(a.brinco)) ?? null,
+  }))
+}
 
 // Delete
 const showDeleteConfirm = ref(false)
@@ -65,7 +94,8 @@ const TIPO_LABELS: Record<string, string> = {
   suplementacao: 'Suplementação', mineralizacao: 'Mineralização', troca_pasto: 'Troca de Pasto',
   pesagem: 'Pesagem',
   entrada_lote: 'Entrada de Lote', saida_abate: 'Saída p/ Abate', saida_venda: 'Saída p/ Venda',
-  transferencia_area: 'Transferência de Área', mortalidade: 'Mortalidade', outro: 'Outro',
+  transferencia_area: 'Transferência de Área', mortalidade: 'Mortalidade',
+  troca_lote: 'Troca de Lote', outro: 'Outro',
 }
 
 const TIPO_GRUPO: Record<string, string> = {
@@ -75,6 +105,7 @@ const TIPO_GRUPO: Record<string, string> = {
   parto: 'reprodutivo', desmama: 'reprodutivo', monta_natural: 'reprodutivo',
   suplementacao: 'nutricional', mineralizacao: 'nutricional',
   troca_pasto: 'movimento', transferencia_area: 'movimento', mortalidade: 'movimento',
+  troca_lote: 'troca_lote',
   pesagem: 'pesagem',
   entrada_lote: 'entrada',
   saida_abate: 'saida', saida_venda: 'saida',
@@ -89,6 +120,7 @@ const TIPO_BADGE: Record<string, string> = {
   entrada:     'bg-teal-100 text-teal-700',
   saida:       'bg-red-100 text-red-700',
   movimento:   'bg-purple-100 text-purple-700',
+  troca_lote:  'bg-orange-100 text-orange-700',
   outro:       'bg-gray-100 text-gray-600',
 }
 
@@ -98,18 +130,51 @@ const CATEGORIA_LABELS: Record<string, string> = {
 }
 
 // ── Computed ──────────────────────────────────────────────────────────────────
-const grupo         = computed(() => manejo.value ? (TIPO_GRUPO[manejo.value.tipoManejo] ?? 'outro') : 'outro')
-const showInsumos   = computed(() => ['sanitario', 'nutricional'].includes(grupo.value))
-const showVenda     = computed(() => grupo.value === 'saida')
-const showEntrada   = computed(() => grupo.value === 'entrada')
-const showPesagem   = computed(() => grupo.value === 'pesagem')
-const showAnimais   = computed(() => grupo.value !== 'entrada')
+const grupo           = computed(() => manejo.value ? (TIPO_GRUPO[manejo.value.tipoManejo] ?? 'outro') : 'outro')
+const showInsumos     = computed(() => ['sanitario', 'nutricional'].includes(grupo.value))
+const showVenda       = computed(() => grupo.value === 'saida')
+const showEntrada     = computed(() => grupo.value === 'entrada')
+const showPesagem     = computed(() => grupo.value === 'pesagem')
+const showTrocaLote   = computed(() => grupo.value === 'troca_lote')
+const showAnimais     = computed(() => grupo.value !== 'entrada')
+
+// ── Troca de Lote ─────────────────────────────────────────────────────────────
+interface LoteOption { _id: string; nome: string; fase: string }
+const trocaLoteDestino   = ref('')
+const trocaLotes         = ref<LoteOption[]>([])
+const trocaExecutando    = ref(false)
+const trocaError         = ref('')
+
+async function fetchLotesParaTroca() {
+  if (!manejo.value?.fazenda?._id) return
+  try {
+    const res = await apiFetch<{ data: LoteOption[] }>(`/lotes?fazendaId=${manejo.value.fazenda._id}&status=ativo&limit=100`)
+    trocaLotes.value = res.data ?? []
+  } catch { trocaLotes.value = [] }
+}
+
+async function executarTroca() {
+  if (!trocaLoteDestino.value || trocaExecutando.value) return
+  trocaExecutando.value = true; trocaError.value = ''
+  try {
+    const updated = await apiFetch<Manejo>(`/manejo-agro/${manejoId.value}/executar-troca-lote`, {
+      method: 'POST',
+      body: JSON.stringify({ loteDestinoId: trocaLoteDestino.value }),
+    })
+    manejo.value = updated
+  } catch (e: any) {
+    trocaError.value = e.message ?? 'Erro ao executar transferência'
+  } finally {
+    trocaExecutando.value = false
+  }
+}
 
 // ── Fetch ─────────────────────────────────────────────────────────────────────
 async function fetchManejo() {
   loading.value = true; error.value = ''
   try {
     manejo.value = await apiFetch<Manejo>(`/manejo-agro/${manejoId.value}`)
+    if (manejo.value.tipoManejo === 'troca_lote') fetchLotesParaTroca()
   } catch (e: any) { error.value = e.message }
   finally { loading.value = false }
 }
@@ -137,6 +202,7 @@ async function openEdit() {
   } else {
     editLoteAnimais.value = []
   }
+  buildEditPesagens()
   showEditModal.value = true
 }
 
@@ -149,13 +215,31 @@ function toggleEditAnimal(id: string) {
 async function submitEdit() {
   editSubmitting.value = true
   try {
+    let dadosPesagem: Manejo['dadosPesagem'] | undefined
+    let animaisAlvo = editSelectedAnimais.value.length > 0 ? [...editSelectedAnimais.value] : []
+
+    if (manejo.value?.tipoManejo === 'pesagem') {
+      const filled = editPesagemPorAnimal.value.filter(p => p.pesoKg != null && p.pesoKg > 0)
+      if (filled.length > 0) {
+        const pesoTotalKg = filled.reduce((s, p) => s + (p.pesoKg ?? 0), 0)
+        dadosPesagem = {
+          quantidadeAnimais: filled.length,
+          pesoTotalKg,
+          pesagens: filled.map(p => ({ brinco: String(p.brinco), pesoKg: p.pesoKg! })),
+        }
+        const comPeso = new Set(filled.map(p => p.animalId))
+        animaisAlvo = [...new Set([...animaisAlvo, ...comPeso])]
+      }
+    }
+
     manejo.value = await apiFetch<Manejo>(`/manejo-agro/${manejoId.value}`, {
       method: 'PATCH',
       body: JSON.stringify({
-        data:        editForm.value.data || undefined,
-        animaisAlvo: editSelectedAnimais.value.length > 0 ? editSelectedAnimais.value : [],
-        responsavel: editForm.value.responsavel || undefined,
-        observacao:  editForm.value.observacao || undefined,
+        data:          editForm.value.data || undefined,
+        animaisAlvo,
+        responsavel:   editForm.value.responsavel || undefined,
+        observacao:    editForm.value.observacao || undefined,
+        dadosPesagem,
       }),
     })
     showEditModal.value = false
@@ -180,10 +264,16 @@ function fmtDate(d?: string) {
   return new Date(d).toLocaleDateString('pt-BR', { timeZone: 'UTC' })
 }
 function fmtNum(n?: number | null, dec = 1) {
-  return n != null ? n.toLocaleString('pt-BR', { maximumFractionDigits: dec }) : '—'
+  return n != null ? n.toLocaleString('pt-BR', { minimumFractionDigits: dec, maximumFractionDigits: dec }) : '—'
 }
 function fmtBRL(n?: number | null) {
   return n != null ? n.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) : '—'
+}
+function calcGmdTotal(pesoKg: number, primeiraPesoKg: number | null | undefined, primeiraData: string | null | undefined, manejoData: string) {
+  if (!primeiraPesoKg || !primeiraData) return null
+  const dias = (new Date(manejoData).getTime() - new Date(primeiraData).getTime()) / (1000 * 86400)
+  if (dias <= 0) return null
+  return (pesoKg - primeiraPesoKg) / dias
 }
 
 onMounted(fetchManejo)
@@ -261,6 +351,52 @@ onMounted(fetchManejo)
       <div v-else-if="showAnimais" class="bg-white border border-gray-200 rounded-xl p-5">
         <h2 class="text-base font-semibold text-gray-800 mb-1">Animais Envolvidos</h2>
         <p class="text-sm text-gray-400">Nenhum animal específico registrado — manejo aplicado ao lote inteiro.</p>
+      </div>
+
+      <!-- ── Troca de Lote ─────────────────────────────────────────────────── -->
+      <div v-if="showTrocaLote" class="bg-white border border-gray-200 rounded-xl p-5 space-y-4">
+        <h2 class="text-base font-semibold text-gray-800">Transferência de Lote</h2>
+
+        <!-- Already executed -->
+        <template v-if="manejo.dadosTrocaLote?.executado">
+          <div class="flex items-center gap-2 text-sm text-green-700 bg-green-50 rounded-lg px-4 py-3">
+            <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/>
+            </svg>
+            <span>
+              Transferência executada
+              <span v-if="manejo.dadosTrocaLote.executadoEm"> em {{ fmtDate(manejo.dadosTrocaLote.executadoEm) }}</span>
+              <span v-if="manejo.dadosTrocaLote.loteDestino"> → <strong>{{ manejo.dadosTrocaLote.loteDestino.nome }}</strong></span>
+            </span>
+          </div>
+        </template>
+
+        <!-- Pending execution -->
+        <template v-else>
+          <p class="text-sm text-gray-500">
+            Selecione o lote de destino e confirme para mover os <strong>{{ manejo.animaisAlvo.length }} animal(is)</strong> listados acima.
+          </p>
+          <div class="flex flex-wrap gap-3 items-end">
+            <div class="flex-1 min-w-48">
+              <label class="block text-xs text-gray-500 mb-1">Lote de destino</label>
+              <select v-model="trocaLoteDestino" class="w-full text-sm border border-gray-300 rounded-lg px-3 py-2 bg-white">
+                <option value="">Selecione um lote...</option>
+                <option v-for="l in trocaLotes" :key="l._id" :value="l._id"
+                  :disabled="l._id === manejo.lote?._id">
+                  {{ l.nome }} ({{ l.fase }}){{ l._id === manejo.lote?._id ? ' — lote atual' : '' }}
+                </option>
+              </select>
+            </div>
+            <button
+              @click="executarTroca"
+              :disabled="!trocaLoteDestino || trocaExecutando"
+              class="px-4 py-2 text-sm bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white rounded-lg font-medium"
+            >
+              {{ trocaExecutando ? 'Transferindo...' : 'Executar Transferência' }}
+            </button>
+          </div>
+          <p v-if="trocaError" class="text-sm text-red-600">{{ trocaError }}</p>
+        </template>
       </div>
 
       <!-- ── Insumos ────────────────────────────────────────────────────────── -->
@@ -378,13 +514,21 @@ onMounted(fetchManejo)
             <thead>
               <tr class="bg-gray-50 text-xs text-gray-500 uppercase tracking-wide">
                 <th class="px-4 py-2 text-left">Brinco</th>
+                <th class="px-4 py-2 text-right">Peso Entrada (kg)</th>
                 <th class="px-4 py-2 text-right">Peso (kg)</th>
+                <th class="px-4 py-2 text-right">GMD – Últ. Pesagem (kg/dia)</th>
+                <th class="px-4 py-2 text-right">GMD Médio Total (kg/dia)</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-gray-100">
               <tr v-for="p in manejo.dadosPesagem.pesagens" :key="p.brinco" class="hover:bg-gray-50">
                 <td class="px-4 py-2">#{{ p.brinco }}</td>
-                <td class="px-4 py-2 text-right">{{ fmtNum(p.pesoKg) }}</td>
+                <td class="px-4 py-2 text-right">{{ fmtNum(p.pesoEntradaKg, 1) }}</td>
+                <td class="px-4 py-2 text-right font-medium">{{ fmtNum(p.pesoKg) }}</td>
+                <td class="px-4 py-2 text-right">{{ fmtNum(p.gmdDesdeAnterior, 1) }}</td>
+                <td class="px-4 py-2 text-right">
+                  {{ fmtNum(calcGmdTotal(p.pesoKg, p.primeiraPesagemPesoKg, p.primeiraPesagemData, manejo.data), 1) }}
+                </td>
               </tr>
             </tbody>
           </table>
@@ -431,6 +575,27 @@ onMounted(fetchManejo)
                 <span class="font-medium">#{{ a.brinco }}</span>
                 <span v-if="a.nome" class="text-gray-500">{{ a.nome }}</span>
               </label>
+            </div>
+          </div>
+
+          <!-- Pesagem: per-animal weight inputs -->
+          <div v-if="showPesagem && editPesagemPorAnimal.length > 0" class="border border-blue-200 rounded-lg p-3">
+            <div class="flex items-center justify-between mb-2">
+              <span class="text-xs font-medium text-blue-700">Pesos por Animal (kg)</span>
+              <span class="text-xs text-gray-400">
+                Total: {{ editPesagemPorAnimal.filter(p => p.pesoKg).reduce((s, p) => s + (p.pesoKg ?? 0), 0).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) }} kg
+              </span>
+            </div>
+            <div class="max-h-52 overflow-y-auto space-y-1.5">
+              <div v-for="p in editPesagemPorAnimal" :key="p.animalId"
+                class="flex items-center gap-2">
+                <span class="text-xs font-medium text-gray-700 w-14 shrink-0">#{{ p.brinco }}</span>
+                <input
+                  v-model.number="p.pesoKg"
+                  type="number" step="0.1" min="0" placeholder="—"
+                  class="input-field flex-1 text-sm py-1" />
+                <span class="text-xs text-gray-400">kg</span>
+              </div>
             </div>
           </div>
         </div>
